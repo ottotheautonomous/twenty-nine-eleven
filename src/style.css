@@ -43,7 +43,7 @@ button:focus-visible { outline: 1px solid var(--dawn); outline-offset: 4px; }
 html:not(.js) .mark-still, html[data-renderer='static'] .mark-still { display: block; }
 
 /* Readouts: DOM labels beside lattice nodes, positioned in the render tick, animated by Motion. */
-.readouts { position: fixed; inset: 0; z-index: 1; pointer-events: none; overflow: hidden; }
+.readouts { position: fixed; inset: 0; z-index: 1; pointer-events: none; overflow: hidden; padding-top: calc(8px + env(safe-area-inset-top, 0px)); }   /* the padding places nothing (the readouts are absolute): labels.js reads it as a caption's highest top */
 .readout { position: absolute; left: 0; top: 0; margin: 0; padding: 0; opacity: 0; will-change: transform; white-space: nowrap;
   font: 400 10.5px/1.5 'IBM Plex Mono', monospace; letter-spacing: .07em; font-variant-numeric: tabular-nums; color: var(--muted); }
 .readout > span { display: block; width: max-content; padding: 0 4px; margin: 0 -4px; background: rgb(6 8 11 / .85); }
@@ -58,6 +58,12 @@ html:not(.js) .mark-still, html[data-renderer='static'] .mark-still { display: b
 .readout.is-centred::before, .tier0::before { display: none; }
 .readout-dot { position: absolute; left: -1.5px; top: -1.5px; width: 3px; height: 3px; border-radius: 50%; background: var(--breach); will-change: transform; }
 .tier0 { translate: -50% 0; text-align: center; }
+/* The bullets' phone caption (MOBILE-SPEC 6.1, the owner's "eclectic, bespoke"): the service's name in plain, widely tracked caps, in
+   the word's own warm ink, over a short warm hairline that draws out from the centre with the plate (the word's underline, answered up
+   at the cage); then the reading in the readouts' grey, which decodes once. Light only: the box never moves while it is shown. */
+.bullet-cap.is-named > .bc-name { position: relative; padding: 0 4px 4px calc(4px + .24em); letter-spacing: .24em; color: #F1E3CC; }
+.bullet-cap.is-named > .bc-name::after { content: ''; position: absolute; left: 50%; bottom: 1px; width: 56px; margin-left: -28px; height: 1px;
+  background: linear-gradient(90deg, #FFD8A600, #FFEBD0 50%, #FFD8A600); transform: scaleX(var(--rule, 0)); opacity: .8; }
 .instrument { position: fixed; z-index: 3; left: max(16px, env(safe-area-inset-left)); bottom: max(16px, env(safe-area-inset-bottom)); display: flex; align-items: center; height: 36px; margin: 0;
   font: 400 10.5px/1 'IBM Plex Mono', monospace; letter-spacing: .07em; font-variant-numeric: tabular-nums; color: var(--muted); pointer-events: none; white-space: nowrap; }
 .instrument-key { margin-right: .6em; }

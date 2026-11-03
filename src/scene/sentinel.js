@@ -42,7 +42,7 @@ export function createSentinel(canvas, anchorEl, uniforms, { debug = 0, readout 
   const count = tier.name === 'c2d' ? 4096 : tier.side[0] * tier.side[1];
   const shape = createShape({ count, set });
   const model = createModel(shape, uniforms);
-  if (verbs?.on) model.verbs = createVerbs({ mobile: tier.mobile, spill: !!verbs.spill });   // PROTOTYPE living verbs (both renderers read model.verbs)
+  if (verbs?.on) model.verbs = createVerbs({ mobile: tier.mobile || (tier.name === 'c2d' && matchMedia('(pointer: coarse)').matches), spill: !!verbs.spill, shape, gov: () => gov.steps.length });   // PROTOTYPE living verbs (both renderers read model.verbs). Phones' gains by the cage they draw (Canvas2D on a phone too); phones freeze the hold motions once the governor sheds
   const labels = createLabels(readouts, instrument, shape);
   const flags = new Set((params.get('fx') || '').split(',').filter(Boolean));
   const view = { anchorX: 0, anchorY: 0, anchorH: 1, width: 1, height: 1, time: 0, debug, readout };

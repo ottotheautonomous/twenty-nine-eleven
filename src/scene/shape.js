@@ -63,6 +63,18 @@ export const POOL = [
 // Each word's hover reading is its pool's first entry, which is also its anchor node's own text (slot 0): one voice per node.
 export const ROW_READING = ['203.0.113.7 · 443/TCP · TLS 1.3', 'VLAN 20 · 198.51.100.0/24', 'RDR-02 · OSDP v2 · SECURE', 'CAM-07 · RTSP 554 · 25 FPS',
   'DMX-U1 · 512 CH · 44 Hz', '192.0.2.120 · 47808/UDP · BACnet/IP', 'ZONE A · 124 m² · 500 lx'];
+// Row 2's readings (MOBILE-SPEC 6.2; documentation-safe), three per signature, keyed by data-verb: a visit shows its variant's (the
+// numbers follow the variant), a touch while lit the next. '#': the toolpath's legs (2 on desktop, 4 on phones). Key's (test builds,
+// ?media=key) are compiled out of production.
+export const ROW2_POOL = {
+  resolve: ['NOISE → PATTERN', 'PHASE LOCK · 24 BANDS', 'SIGNAL 0.92 / NOISE 0.08'],
+  aperture: ['APERTURE · 0.46 R', 'APERTURE · 0.72 R', 'APERTURE · 0.36 R'],
+  compose: ['MODULE 1 / 6 · BUILD OK', 'MODULE 2 / 6 · BUILD OK', 'MODULE 3 / 6 · BUILD OK'],
+  toolpath: ['G01 · F1600 · # LEGS', 'G01 · NEXT CROSSING', 'G00 · PARK'],
+  frame: ['FRAME · 2.39 : 1', 'FRAME · 9 : 16', 'FRAME · 1 : 1'],
+  edit: ['10 → 4 LINES', '10 → 4 · SET B', '10 → 4 · SET C'],
+  ...(import.meta.env.DEV || import.meta.env.VITE_DEBUG_HOOKS === '1' ? { key: ['KEY · 40° · FILL 1 : 4', 'KEY · RIM · 3200 K', 'KEY · SOFT · 1 STOP'] } : {}),
+};
 export const FINDING = ['CAM-07 · RTSP 554 · AUTH NONE', 'FINDING · TEST RANGE'];
 export const TIER0 = 'ASSET // TIER 0 · SEALED';
 

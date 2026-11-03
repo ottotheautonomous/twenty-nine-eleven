@@ -2,7 +2,9 @@ import { animate, stagger, hover } from 'motion';
 
 // Keep hit areas and row geometry stationary; only the ink and light move.
 // ownsTouch(element): src/touch.js drives these elements' touch response (slide); their native touch flag is left to pens.
-export function createTextMotion(elements, { canAnimate, onActive = null, ownsTouch = null } = {}) {
+// onActive(element, active, event, pace, key): a pointer, focus or finger came or went (key: 'hover' | 'focus' | 'touch' | 'slide').
+// onLit(element, lit): the visible light came or went (that, or a hold: src/bullets.js keeps a word lit while the cage answers).
+export function createTextMotion(elements, { canAnimate, onActive = null, onLit = null, ownsTouch = null } = {}) {
   const records = new Map();
   const separators = new Map();
   const cleanups = [];
@@ -53,7 +55,7 @@ export function createTextMotion(elements, { canAnimate, onActive = null, ownsTo
   function visibleLabels(record) { return record.labels.filter(label => label.getClientRects().length); }
   function render(record, immediateOnly = false) {
     stop(record);
-    const active = record.hover || record.focus || record.touch || record.slide;
+    const active = record.hover || record.focus || record.touch || record.slide || record.held;
     const spatial = canAnimate() && !immediateOnly;
     const snap = !active && record.pace === 'snap';   // a touch letting go: the entrance reversed, quicker (0.625x, mirrored curves)
     const soft = record.soft;   // a soft flash: slow in, hold, slower out, the letters unwinding in reverse (exits mirror entrances)
@@ -91,14 +93,22 @@ export function createTextMotion(elements, { canAnimate, onActive = null, ownsTo
       record.controls.push(spatial ? animate(record.line, values, lineTiming) : immediate(record.line, values));
     }
     if (snap && spatial && record.line && !record.pinned) record.controls.push(animate(record.line, { scaleX: 0, opacity: 0 }, { duration: .15, ease: [0.64, 0, 0.78, 0] }));   // toward its entrance origin
-    record.dots.forEach(dot => updateSeparator(dot, record.element, active, !spatial, snap && spatial));
+    // the dots light for a mouse, a pen or focus; never for a finger (on touch the lit dots read as a selected tab, MOBILE-SPEC 2.5)
+    const dotsLit = dotsLitOf(record);
+    record.dots.forEach(dot => updateSeparator(dot, record.element, dotsLit, !spatial, snap && spatial));
+    record.dotsLit = dotsLit;
+    if (record.lit !== active) { record.lit = active; onLit?.(record.element, active); }
     record.active = active;
   }
+  const pointerActive = record => record.hover || record.focus || record.touch || record.slide;
+  const dotsLitOf = record => record.hover || record.focus || record.touch || (record.slide && record.slideDots) || (record.held && record.heldDots);
   function set(record, key, value, event = null) {
     if (record[key] === value) return;
+    const was = pointerActive(record);
     record[key] = value;
-    const active = record.hover || record.focus || record.touch || record.slide;
-    if (active !== record.active) { render(record); onActive?.(record.element, active, event, record.pace); }
+    const now = pointerActive(record);
+    if ((now || record.held) !== record.active || dotsLitOf(record) !== record.dotsLit) render(record);
+    if (now !== was) onActive?.(record.element, now, event, record.pace, key);
   }
 
   for (const element of elements) {
@@ -115,7 +125,7 @@ export function createTextMotion(elements, { canAnimate, onActive = null, ownsTo
       }
     }
     const line = element.matches('.service, [data-motion-line]') ? document.createElement('span') : null;   // the bullets' underline
-    const record = { element, color, canonical, labels: [], colors: new Map(), chars: [], line, dots: [], origin: '50% 50%', controls: [], hover: false, focus: false, touch: false, slide: false, active: false, pinned: false, pace: null, timer: 0 };
+    const record = { element, color, canonical, labels: [], colors: new Map(), chars: [], line, dots: [], origin: '50% 50%', controls: [], hover: false, focus: false, touch: false, slide: false, held: false, slideDots: true, heldDots: true, active: false, lit: false, dotsLit: false, pinned: false, pace: null, timer: 0 };
     makeInk(record);
     if (line) { line.className = 'service-light'; line.setAttribute('aria-hidden', 'true'); element.appendChild(line); }
     records.set(element, record);
@@ -132,7 +142,8 @@ export function createTextMotion(elements, { canAnimate, onActive = null, ownsTo
       set(record, 'hover', true, event);
       return () => set(record, 'hover', false, null);
     }));
-    const focusTarget = record.element.matches('label[for]') ? document.getElementById(record.element.htmlFor) : record.element.closest('button') || record.element;
+    // a bullet (.service) is a span, never focusable: no focus wiring (the dead branch MOBILE-SPEC 7.1 removes)
+    const focusTarget = record.element.matches('.service') ? null : record.element.matches('label[for]') ? document.getElementById(record.element.htmlFor) : record.element.closest('button') || record.element;
     const focus = () => { record.origin = '50% 50%'; set(record, 'focus', true); };
     const blur = () => set(record, 'focus', false);
     const owned = ownsTouch?.(record.element);
@@ -146,15 +157,22 @@ export function createTextMotion(elements, { canAnimate, onActive = null, ownsTo
     record.element.addEventListener('pointercancel', cancel, { passive: true });
     cleanups.push(() => { focusTarget?.removeEventListener('focus', focus); focusTarget?.removeEventListener('blur', blur); record.element.removeEventListener('pointerdown', down); record.element.removeEventListener('pointerup', up); record.element.removeEventListener('pointercancel', cancel); clearTimeout(record.timer); });
   }
+  // slide / hold: one flag (record.slide | record.held) with its dots choice, its underline origin and its pace
+  function mark(element, key, on, { origin = null, pace = null, dots = true } = {}) {
+    const record = records.get(element);
+    if (!record) return;
+    if (origin) record.origin = origin;
+    if (on) record[`${key}Dots`] = dots;
+    record.pace = pace; set(record, key, on); record.pace = null;
+  }
   return {
     // a touch's hover (src/touch.js): on while a finger holds or passes over the element. origin: the underline's growth side (a
     // touchdown keeps the last one, as the native flag did); pace 'snap': a letting go plays the entrance reversed, quicker.
-    slide(element, on, { origin = null, pace = null } = {}) {
-      const record = records.get(element);
-      if (!record) return;
-      if (origin) record.origin = origin;
-      record.pace = pace; set(record, 'slide', on); record.pace = null;
-    },
+    // dots: false keeps the neighbouring dots dark (a finger on a bullet)
+    slide: (element, on, options) => mark(element, 'slide', on, options),
+    // a bullet's light held while the cage answers (src/bullets.js): on keeps the ink and underline lit after the pointer or finger has
+    // gone; off lets them go (pace 'snap': a hand-off's quicker exit). dots: whether the dots share the hold (a mouse's, not a finger's).
+    hold: (element, on, options) => mark(element, 'held', on, options),
     setText(element, text) {
       const record = records.get(element);
       if (!record) { element.textContent = text; return; }

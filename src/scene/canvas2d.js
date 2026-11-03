@@ -16,6 +16,15 @@ const BEAD_MEAN = 0.75 * BEAD[0] + 0.25 * BEAD[1];   // g^3 averages 1/4: the be
 const TONE_H = 0.025, SIZE_H = 0.02, BUCKET_H = 0.08;
 const BUCKET_LO = BUCKETS.map((b, k) => (k === 0 ? 0.02 : (BUCKETS[k - 1] + b) / 2)), BUCKET_HI = BUCKETS.map((b, k) => (k === BUCKETS.length - 1 ? Infinity : (b + BUCKETS[k + 1]) / 2));
 const bandOf = (v, prev, cuts, h) => { let k = 0; while (k < cuts.length && v >= cuts[k] + (prev > k ? -h : h)) k++; return k; };   // prev's own edges move outward by h
+// FORM (FORM-SPEC 3), RENDER_VS's scalar twin at a point p (home space) by view matrix V: the far fade by its view depth (R, +1 front pole) x the
+// smoked glass over the view ray's path inside the sphere in front of it (eye at the view origin, centre at V[12..14]), x FORM.c2d (the sparse
+// sprites and the saturating cast need about twice the smoke). The sprites' light and the node sprites' (as GL's CLASS_VS); the rim is GL-only.
+function formAt(V, x, y, z) {
+  const cx = V[12], cy = V[13], cz = V[14], zF = V[2] * x + V[6] * y + V[10] * z, gx = V[0] * x + V[4] * y + V[8] * z + cx, gy = V[1] * x + V[5] * y + V[9] * z + cy, gz = zF + cz;
+  const tg = Math.hypot(gx, gy, gz) || 1e-4, b = (gx * cx + gy * cy + gz * cz) / tg, disc = b * b - (cx * cx + cy * cy + cz * cz) + 1;
+  const Lg = disc > 0 ? clamp(tg - (b - Math.sqrt(disc)), 0, 2 * Math.sqrt(disc)) : 0;
+  return (1 - FORM.far * Math.pow(clamp(0.5 - 0.5 * zF, 0, 1), FORM.curve)) * Math.exp(-FORM.c2d * FORM.smoke * Lg);
+}
 
 function makeSprite(r, rgb) {
   const size = Math.ceil(r * 2 + 2), c = document.createElement('canvas');
@@ -120,7 +129,7 @@ export function createCanvasRenderer(canvas, uniforms, shape, model, { tier } = 
     const KEY = cam.lightDir;
     const dens = 2000 / N;                              // luminance stays put as the sprite count changes
     if (DBG) pops.frames++;
-    const verbs = model.verbs?.active() ? model.verbs : null, VB = verbs ? verbs.params(time) : null;   // living verbs: the CPU twin
+    const verbs = model.verbs?.c2dActive() ? model.verbs : null, VB = verbs ? verbs.params(time) : null;   // living verbs: the CPU twin (and its tones' tail)
     const lvl = emberLevel(u, time, VB ? VB.ember.warm : 0) * (0.55 + 0.45 * model.trailGrid.maxAround(cam.emberPx[0], cam.emberPx[1], W, H));   // the ember's level (a tear lets the warmth out)
     const reachK = VB ? VB.ember.reach : 1, lightK = VB ? VB.ember.light : 1, hv = [0, 0, 0];
     const EV = cam.emberView, eReach2 = (EMBER_LIGHT.reach * reachK) ** 2, eFall2 = EMBER_LIGHT.falloff * EMBER_LIGHT.falloff, eGain = EMBER_LIGHT.light * lightK * Math.min(lvl, 1.2);
@@ -195,8 +204,8 @@ export function createCanvasRenderer(canvas, uniforms, shape, model, { tier } = 
       }
       const tap = tapT > 0 && tapT < 1 ? Math.exp(-(((Math.hypot(hx - tapX, hy - tapY, hz - tapZ) - 2.4 * tapT) / 0.14) ** 2)) * (1 - tapT) : 0;
       const sen = sentry > 0 ? 0.15 * Math.exp(-(((0.5 + 0.5 * (hx * KEY[0] + hy * KEY[1] + hz * KEY[2]) / nl - (1 - sentry)) / 0.08) ** 2)) : 0;
-      let flick = r < 0.08 ? 0.6 + 0.4 * Math.sin(0.8 * time + 97 * r) * Math.sin(1.73 * time + 31 * r) : 1, vMul = 1, vTone = 0;
-      if (verbs) { hv[0] = hx; hv[1] = hy; hv[2] = hz; const o = verbs.cpuLight(hv, r, vxh - EV[0], vyh - EV[1], flick, time, shape.ring[i]); vMul = o[0]; flick = o[1]; vTone = o[2]; }
+      let flick = r < 0.08 ? 0.6 + 0.4 * Math.sin(0.8 * time + 97 * r) * Math.sin(1.73 * time + 31 * r) : 1, vMul = 1, vTone = 0, vSig = 0;
+      if (verbs) { hv[0] = hx; hv[1] = hy; hv[2] = hz; const o = verbs.cpuLight(hv, r, vxh - EV[0], vyh - EV[1], flick, time, shape.ring[i], view4, i); vMul = o[0]; flick = o[1]; vTone = o[2]; vSig = o[4]; }
       const dfr = Math.hypot(vxh, vyh) - RF, wave = RA > 1e-3 ? RA * Math.exp(-dfr * dfr / (RB * RB)) : 0;   // the resync ring's light (the tap's vocabulary)
       const dz = (view4[2] * hx + view4[6] * hy + view4[10] * hz) / nl;                           // limb factor: edge-on struts stop stacking to white
       const grow = 1 + 0.3 * (ring + tap + wave) + 0.12 * d2[i];
@@ -216,16 +225,8 @@ export function createCanvasRenderer(canvas, uniforms, shape, model, { tier } = 
       sizeIdx[i] = bandOf(sizeF, sizeIdx[i], [0.97, 1.08], SIZE_H);
       const energy = Math.max(0.03, Math.pow(1 / grow, 1.5));
       const fwd = cam.forward, back = 1 - (1 - backDim) * smoothstep(-0.12, 0.12, (hx * fwd[0] + hy * fwd[1] + hz * fwd[2]) / nl);   // far hemisphere dimmer: the cage has a back (a ramp across the limb)
-      // FORM (FORM-SPEC 3), RENDER_VS's scalar twin by the sprite's real position: the far fade by its view depth zF (R, +1 front pole),
-      // the smoked glass over the view ray's path inside the sphere in front of it (eye at the view origin, centre at view4[12..14]),
-      // x FORM.c2d (the sparse sprites and the saturating cast need about twice the smoke). The lab's rim is GL-only here.
-      const zF = view4[2] * px + view4[6] * py + view4[10] * pz, dF = clamp(0.5 - 0.5 * zF, 0, 1); let formK = 1;
-      if (FORM.far > 0 || FORM.smoke > 0) {
-        const cx_ = view4[12], cy_ = view4[13], cz_ = view4[14], gx = view4[0] * px + view4[4] * py + view4[8] * pz + cx_, gy = view4[1] * px + view4[5] * py + view4[9] * pz + cy_, gz = zF + cz_;
-        const tg = Math.hypot(gx, gy, gz) || 1e-4, b = (gx * cx_ + gy * cy_ + gz * cz_) / tg, disc = b * b - (cx_ * cx_ + cy_ * cy_ + cz_ * cz_) + 1;
-        const Lg = disc > 0 ? clamp(tg - (b - Math.sqrt(disc)), 0, 2 * Math.sqrt(disc)) : 0;
-        formK = (1 - FORM.far * Math.pow(dF, FORM.curve)) * Math.exp(-FORM.c2d * FORM.smoke * Lg);
-      }
+      // FORM by the sprite's real position (formAt above); zF its view depth (R, +1 front pole), dF the far tint's depth
+      const zF = view4[2] * px + view4[6] * py + view4[10] * pz, dF = clamp(0.5 - 0.5 * zF, 0, 1), formK = FORM.far > 0 || FORM.smoke > 0 ? formAt(view4, px, py, pz) : 1;
       const limb = 0.25 + 0.75 * smoothstep(0.1, 0.6, Math.abs(dz));                              // 1 face-on .. 0.25 edge-on (matches GL's vLimb on the lingering trail)
       if (speed > 0.004 || tr2 * limb > 0.25 || d2[i] > 0.45 || touch > 0.3 || wave > 0.3) tn = 3;
       const bead = BEAD[0] + (BEAD[1] - BEAD[0]) * ((r * 61.7) % 1) ** 3;   // fixed for life (the same second random as GL's beads)
@@ -239,10 +240,10 @@ export function createCanvasRenderer(canvas, uniforms, shape, model, { tier } = 
       const eL = eGain * Math.exp(-rho2 / eReach2) / (1 + (rho2 + vzp * vzp) / eFall2) * (nearer ? 0.25 * rho2 / Math.max(rho2 + vzp * vzp, 1e-6) : 1);
       const t4f = FORM.tint > 0 ? t4 * (1 - 0.8 * FORM.tint * smoothstep(0.35, 1, dF)) : t4;   // FORM's warm far tint: far sprites take the ember-lit tone a little sooner
       if (tn < 3 && (eL > t4f || (tone[i] === 4 && eL > 0.8 * t4f))) tn = 4;   // hysteresis: the idle breath and drift never flicker the tone
-      if (vTone) tn = vTone;                                                     // living verbs: the glint (rim) or the dawn (ember-lit silver)
+      if (vTone) { const t = verbs.cpuTone(tn, tone[i]); tn = t[2]; inten[i] *= t[3]; }   // living verbs: the glint (rim) or the dawn, climbed to, light continuous (verbs.js TL)
       const rhoH = Math.sqrt(rho2) / EMBER.haloR;
       inten[i] *= 1 + 1.2 * eL;
-      if (formK < 1) inten[i] = Math.min(inten[i], BUCKETS[BUCKETS.length - 1]) * formK;   // FORM: clamp to the top bucket first (a back sprite 3x over it would stay top), then dim
+      if (formK < 1) inten[i] = Math.min(inten[i], BUCKETS[BUCKETS.length - 1]) * (vSig > 0 ? formK + (Math.pow(formK, FORM.sig) - formK) * vSig : formK);   // FORM: clamp to the top bucket first (a back sprite 3x over it would stay top), then dim; the signatures' share at F^sig (as RENDER_VS)
       if (DBG && FORM.mode && ((FORM.mode === 1 && zF < 0) || (FORM.mode === 2 && zF >= 0))) inten[i] = 0;   // test builds: one layer alone (split captures)
       // the eclipse's veil weight: in front and within 0.5 R of the ember in the view plane, smooth at both edges (no pops), lighter in the
       // core's own centre (never a speck), and weighted by the sprite's bead (the beads veil, the faint body barely does)
@@ -313,18 +314,20 @@ export function createCanvasRenderer(canvas, uniforms, shape, model, { tier } = 
     }
     ctx.globalAlpha = 1;
     if (shield2D && model.shield) shield2D(ctx, model.shield, cam, u, W, H);   // test builds only (?shield=1): Argon's shield
-    // class nodes while a row-1 word is hovered
-    const classAmp = u.u_classAmp.value;
-    if (classAmp > 0.001) {
-      const sel = Math.round(u.u_classSel.value), sp = sprites[1][3];
-      ctx.globalAlpha = 0.6 * classAmp;
+    // the node sprites, each at its own amplitude (the bullets' signatures, verbs.js nodeAmp)
+    if (VB && VB.nodeMax > 0.001) {
+      const NA = VB.nodeAmp;
       for (let i = 0; i < NODES; i++) {
-        if (shape.nodeClass[i] !== sel) continue;
-        projectPx(VP, [shape.nodes[i * 3], shape.nodes[i * 3 + 1], shape.nodes[i * 3 + 2]], W, H, tmp);
+        const d = NA[i] >= 4, a = d ? NA[i] - 4 : NA[i], sp = sprites[1][d ? 4 : 3];   // +4: the dawn tone (Cue's fixtures)
+        if (a <= 0.001) continue;
+        const x = shape.nodes[i * 3], y = shape.nodes[i * 3 + 1], z = shape.nodes[i * 3 + 2];
+        ctx.globalAlpha = 0.6 * Math.min(1, a) * Math.pow(formAt(view4, x, y, z), FORM.sig);   // FORM: a back node dims with the strands, as signature light (F^sig, as GL's CLASS_VS)
+        projectPx(VP, [x, y, z], W, H, tmp);
         ctx.drawImage(sp, tmp[0] - sp.width / 2, H - tmp[1] - sp.width / 2);
       }
       ctx.globalAlpha = 1;
     }
+    if (VB) verbs.cpuLines(ctx, VP, W, H, scale, VB.spark[3] > 0 ? Math.pow(formAt(view4, VB.spark[0], VB.spark[1], VB.spark[2]), FORM.sig) : 1);   // Route's hairlines and Toolpath's spark (verbs.js), the spark behind the glass
     // hairlines: one path, 1 px, white at 0.25
     if (model.linkAlpha > 0.001) {
       const count = model.plexus.writeVertices(shape.nodes, linkBuf, 1);
@@ -352,6 +355,7 @@ export function createCanvasRenderer(canvas, uniforms, shape, model, { tier } = 
       sctx.globalCompositeOperation = 'copy'; sctx.drawImage(layer, bx, by, bw, bh, 0, 0, qw, qh);
       ctx.globalAlpha = 0.2; ctx.drawImage(small, 0, 0, qw, qh, bx, by, bw, bh); ctx.globalAlpha = 1;
     }
+    if (VB) verbs.cpuTint(ctx, cam, H);   // Cue's warm cast (verbs.js)
     ctx.globalCompositeOperation = 'source-over';
     if (u.u_dim.value > 0) { ctx.fillStyle = `rgba(0,0,0,${0.5 * u.u_dim.value})`; ctx.fillRect(0, 0, W, H); }
     return true;

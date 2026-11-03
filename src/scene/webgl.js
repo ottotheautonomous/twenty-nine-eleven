@@ -6,7 +6,7 @@ import { loadBlueNoise, blueNoiseOffset } from './bluenoise.js';
 import { createPlexusRenderer } from './plexus.js';
 import { createGlyphs } from './glyphs.js';
 import { frameRatio } from './damp.js';
-import { COLORS, NODES, RESET, EMBER, EMBER_LIGHT, LAG, GLYPHS, DBG, hexRGB, linearRGB } from './constants.js';
+import { COLORS, NODES, RESET, EMBER, EMBER_LIGHT, LAG, GLYPHS, FORM, DBG, hexRGB, linearRGB } from './constants.js';
 import bnUrl from './bn64-rgb.png?url';
 import noiseSrc from './glsl/noise.glsl?raw';
 import trailSrc from './glsl/trail.glsl?raw';
@@ -29,17 +29,40 @@ export function probeGPU() {
   return { ok, gpu, software, rgba32f: caps.rgba32f, parallel: !!caps.parallel, maxPointSize: caps.maxPointSize };
 }
 
+// The node sprites: each of the 64 nodes at its own amplitude (uNodeAmp, the bullets' signatures; MOBILE-SPEC 5.1); +4 = the dawn tone (Cue's fixtures).
+// A 65th, Toolpath's spark (uSpark: home xyz, light): 10 CSS px across, a crisp warm-white core (~2.7 px) in a short dawn glow.
+// FORM (FORM-SPEC 6c), RENDER_VS's far fade and smoked glass on the sprite's light (uForm: far, curve, smoke, sig): a node on the back half dims
+// with the strands it sits on, so a lit point never reads in front of the glass; as signature light, at FORM.sig of the glass's density
+// (F^sig, as RENDER_VS's signature share). The rim and the far tint stay the strands' own.
 const CLASS_VS = `
-layout(location = 0) in vec3 aPos; layout(location = 1) in float aClass;
-uniform mat4 uViewProj; uniform float uSel, uAmp, uBacking; out float vA;
-void main() { vA = abs(aClass - uSel) < 0.5 ? uAmp : 0.0; gl_Position = uViewProj * vec4(aPos, 1.0); gl_PointSize = 4.0 * uBacking; if (vA <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }`;
+layout(location = 0) in vec3 aPos;
+uniform mat4 uViewProj, uView; uniform vec4 uNodeAmp[16], uSpark, uForm; uniform float uBacking; out float vA, vD, vS;
+void main() { vS = float(gl_VertexID > 63); int i = min(gl_VertexID, 63); float a = mix(uNodeAmp[i / 4][i % 4], uSpark.w, vS); vD = step(3.5, a); vA = a - 4.0 * vD;
+  vec3 P = mix(aPos, uSpark.xyz, vS), q = (uView * vec4(P, 1.0)).xyz, c = uView[3].xyz; float t = length(q), b = dot(q, c) / max(t, 1e-4), e = b * b - dot(c, c) + 1.0;
+  vA *= pow((1.0 - uForm.x * pow(clamp(0.5 - 0.5 * (q.z - c.z), 0.0, 1.0), uForm.y)) * exp(-uForm.z * (e > 0.0 ? clamp(t - b + sqrt(e), 0.0, 2.0 * sqrt(e)) : 0.0)), uForm.w);
+  gl_Position = uViewProj * vec4(P, 1.0); gl_PointSize = (4.0 + 6.0 * vS) * uBacking; if (vA <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }`;
 const CLASS_FS = `
-in float vA; out vec4 o;
-void main() { vec2 q = gl_PointCoord * 2.0 - 1.0; float r2 = dot(q, q); if (r2 > 1.0) discard; float a = (1.0 - smoothstep(0.5, 1.0, r2)) * vA * 0.6; o = vec4(vec3(0.84, 0.91, 0.97) * a * 2.0, 0.0); }`;
+in float vA, vD, vS; out vec4 o;
+void main() { vec2 q = gl_PointCoord * 2.0 - 1.0; float r2 = dot(q, q); if (r2 > 1.0) discard;
+  if (vS > 0.5) { o = vec4((vec3(1.0, 0.96, 0.9) * 1.3 * (1.0 - smoothstep(0.05, 0.1, r2)) + vec3(1.0, 0.7, 0.42) * 0.45 * exp(-8.0 * r2)) * vA, 0.0); return; }
+  float a = (1.0 - smoothstep(0.5, 1.0, r2)) * vA * 0.6; o = vec4(mix(vec3(0.84, 0.91, 0.97), vec3(1.0, 0.69, 0.38), vD) * a * 2.0, 0.0); }`;
+
+// Route's hairlines (Networks, MOBILE-SPEC 5.2): up to 16 straight segments (a re-route's crossfade) a -> b (world) through the cage, each a screen-space quad of
+// w device px with antialiased edges and a soft glow (uG: its reach, device px, and its share of the line's light), glint, additive; the
+// alpha (the eclipse's coverage) is untouched. Vertices from gl_VertexID alone.
+const ROUTE_VS = `
+uniform mat4 uViewProj; uniform vec4 uRA[16], uRB[16]; uniform vec2 uPx, uG; uniform float uK; out float vA, vS, vH;
+void main() { int s = gl_VertexID / 6, c = gl_VertexID % 6; vec4 A = uViewProj * vec4(uRA[s].xyz, 1.0), B = uViewProj * vec4(uRB[s].xyz, 1.0);
+  vec2 a = A.xy / A.w, b = B.xy / B.w, d = normalize((b - a) * uPx + vec2(1e-6, 0.0));
+  float e = (c == 0 || c == 1 || c == 3) ? -1.0 : 1.0; vH = 0.5 * uRB[s].w * uK; vS = e * (vH + 1.0 + 1.5 * uG.x); vA = uRA[s].w;
+  gl_Position = vec4(mix(a, b, (c == 1 || c == 2 || c == 4) ? 1.0 : 0.0) + vec2(-d.y, d.x) * vS * 2.0 / uPx, 0.0, 1.0); }`;
+const ROUTE_FS = `
+in float vA, vS, vH; uniform vec2 uG; out vec4 o;
+void main() { float d = abs(vS), c = clamp(vH + 0.5 - d, 0.0, 1.0), q = max(d - vH, 0.0) / max(uG.x, 1e-3); o = vec4(vec3(0.84, 0.91, 0.97) * vA * (c + (1.0 - c) * uG.y * exp(-q * q)), 0.0); }`;
 
 function createClassNodes(gl, caps, shape) {
   const program = createProgram(gl, caps, CLASS_VS, CLASS_FS);
-  const data = new Float32Array(NODES * 4);
+  const data = new Float32Array(NODES * 4 + 4);   // + the spark's vertex (its position is a uniform)
   for (let i = 0; i < NODES; i++) data.set([shape.nodes[i * 3], shape.nodes[i * 3 + 1], shape.nodes[i * 3 + 2], shape.nodeClass[i]], i * 4);
   const vao = gl.createVertexArray(), vbo = gl.createBuffer();
   gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
@@ -48,14 +71,15 @@ function createClassNodes(gl, caps, shape) {
   gl.bindVertexArray(null);
   return {
     program,
-    draw(cam, u, backing) {
+    draw(cam, amps, backing, spark) {
       if (!program.ready()) return;
       const p = program.uniforms;
       gl.useProgram(program.program);
       gl.uniformMatrix4fv(p.uViewProj, false, cam.viewProj);
-      gl.uniform1f(p.uSel, u.u_classSel.value); gl.uniform1f(p.uAmp, u.u_classAmp.value); gl.uniform1f(p.uBacking, backing);
+      gl.uniform4fv(p.uNodeAmp, amps); gl.uniform1f(p.uBacking, backing); gl.uniform4fv(p.uSpark, spark);
+      gl.uniformMatrix4fv(p.uView, false, cam.view); gl.uniform4f(p.uForm, FORM.far, FORM.curve, FORM.smoke, FORM.sig);   // FORM: read every frame (the lab)
       gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE);
-      gl.bindVertexArray(vao); gl.drawArrays(gl.POINTS, 0, NODES); gl.bindVertexArray(null);
+      gl.bindVertexArray(vao); gl.drawArrays(gl.POINTS, 0, NODES + (spark[3] > 0 ? 1 : 0)); gl.bindVertexArray(null);
       gl.disable(gl.BLEND);
     },
     dispose() { gl.deleteBuffer(vbo); gl.deleteVertexArray(vao); gl.deleteProgram(program.program); },
@@ -97,11 +121,12 @@ export function createWebGLRenderer(canvas, uniforms, shape, model, { tier, prob
   const compP = createProgram(gl, caps, FULLSCREEN_VS, compositeSrc);
   const plexus = createPlexusRenderer(gl, caps, createProgram, model.plexus);
   const classNodes = createClassNodes(gl, caps, shape);
+  const routeP = createProgram(gl, caps, ROUTE_VS, ROUTE_FS), rA = new Float32Array(64), rB = new Float32Array(64);
   const colors = { colDark: linearRGB(COLORS.shadow), colLight: linearRGB(COLORS.hi), colFast: linearRGB(COLORS.rim), ember: linearRGB(COLORS.ember), hot: linearRGB(COLORS.hot) };
   const glyphs = GLYPHS.on ? createGlyphs(gl, { mobile: tier.mobile, set: shape.set }) : null;   // the glyph haze (WebGL tiers only)
   let glyphAmp = 0;
   let shield = null;   // test builds only (?shield=1): attachShield(module) builds Argon's shield renderer on demand; its program never gates ready()
-  const programs = [trailP, emberP, compP, plexus.program, classNodes.program, ...Object.values(fluid.programs), ...Object.values(particles.programs), ...Object.values(bloom.programs)];
+  const programs = [trailP, emberP, compP, plexus.program, classNodes.program, routeP, ...Object.values(fluid.programs), ...Object.values(particles.programs), ...Object.values(bloom.programs)];
 
   // Dither: a flat 1x1 until the blue-noise PNG arrives.
   let blue = { texture: gl.createTexture(), size: 1 };
@@ -279,7 +304,15 @@ export function createWebGLRenderer(canvas, uniforms, shape, model, { tier, prob
     gl.clearColor(inkLinear[0], inkLinear[1], inkLinear[2], 0); gl.clear(gl.COLOR_BUFFER_BIT);
     particles.draw(cam, rows * tier.side[0], u, drawOpts(time));
     shield?.draw(cam, u, (cam.scaleY || 1) * hdrScale);
-    if (u.u_classAmp.value > 0.001) classNodes.draw(cam, u, (cam.scaleY || 1) * hdrScale);
+    { const VP = verbs?.active() ? verbs.params(model.time) : null; if (VP && !VP.toolpath.on) VP.spark[3] = 0;   // the spark is Toolpath's own light (muted with it)
+      if (VP && (VP.nodeMax > 0.001 || VP.spark[3] > 0)) classNodes.draw(cam, VP.nodeAmp, (cam.scaleY || 1) * hdrScale, VP.spark);
+      if (VP?.route.on && VP.route.n) {   // Route's hairlines
+        const p = routeP.uniforms, R = VP.route.seg;
+        for (let i = 0; i < 16; i++) { rA.set(R.subarray(i * 8, i * 8 + 4), i * 4); rB.set(R.subarray(i * 8 + 4, i * 8 + 8), i * 4); }
+        gl.useProgram(routeP.program); gl.uniformMatrix4fv(p.uViewProj, false, cam.viewProj); gl.uniform4fv(p.uRA, rA); gl.uniform4fv(p.uRB, rB);
+        const k = (cam.scaleY || 1) * hdrScale; gl.uniform2f(p.uPx, W, H); gl.uniform1f(p.uK, k); gl.uniform2f(p.uG, VP.route.glow[0] * k, VP.route.glow[1]);
+        gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE); gl.drawArrays(gl.TRIANGLES, 0, 6 * VP.route.n); gl.disable(gl.BLEND);
+      } }
     if (model.linkAlpha > 0.001) plexus.draw(shape.nodes, cam.viewProj, [0.84, 0.91, 0.97], HAIRLINE_HDR * model.linkAlpha * Math.max(1, (cam.scaleY || 1) * hdrScale / 1.25));   // 1-device-px lines: keep v1's light per link at native DPI
     {   // the ember reads THIS frame's coverage (a texture cannot be sampled while it is drawn into): copy the ember's box of cur into
         // prev, which nothing else reads. The previous frame's coverage lagged moving particles by a frame (ghosts) and a still had none.
@@ -325,7 +358,7 @@ export function createWebGLRenderer(canvas, uniforms, shape, model, { tier, prob
       if (gl.isContextLost()) return;
       fluid.dispose(); particles.dispose(); classNodes.dispose(); shield?.dispose(); glyphs?.dispose();
       hdr.forEach((t) => t?.dispose()); trail?.dispose();
-      [trailP, emberP, compP, plexus.program].forEach((p) => gl.deleteProgram(p.program));
+      [trailP, emberP, compP, plexus.program, routeP].forEach((p) => gl.deleteProgram(p.program));
     },
   };
   if (DBG) api.particles = particles;

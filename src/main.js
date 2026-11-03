@@ -3,7 +3,6 @@ import { animate, stagger, hover, press, springValue, styleEffect, delay, frame,
 import { createSentinel } from './scene/sentinel.js';
 import { createTextMotion } from './text-motion.js';
 import { uniforms, engage, idle, settled } from './scene-state.js';
-import { CLASS, ROW_READING } from './scene/shape.js';
 import { RESET } from './scene/constants.js';
 import { wrapWords } from './verse-light.js';
 import { turnstileEnabled, prepareTurnstile, turnstileToken } from './turnstile.js';
@@ -12,6 +11,7 @@ import { createTouchSelect } from './touch.js';
 import { createSparkle } from './sparkle.js';
 import { createLiving, parseLiving } from './living.js';
 import { createRails } from './rails.js';
+import { createBullets, BULLET } from './bullets.js';
 
 // Never run inside someone else's frame (clickjacking): a meta CSP cannot set frame-ancestors on GitHub Pages.
 if (window.top !== window.self) document.documentElement.style.display = 'none';
@@ -118,9 +118,23 @@ if (debug >= 0 || (debugHooks && (living || verbsOn || shieldOn || wordmarkStill
 
 const textFeedback = createTextMotion(document.querySelectorAll('.service, .verse-ref, .work-type, .work-plate, .contact-trigger > span:first-child, .contact-heading h2, .email-address, .field label, .success h3, .success p'), {
   canAnimate: () => !still(),
-  onActive: (element, active, event, pace) => { rowActive(element, active, event, pace); living?.lineActive(element, active); },
+  // a mouse or pen on a bullet (src/bullets.js gates the cage); a finger's bullets arrive through src/touch.js's bullet kind
+  onActive: (element, active, event, pace, key) => { if (key === 'hover' && element.matches('.service')) bullets.hover(element, active, 'mouse'); },
+  onLit: (element, lit) => living?.lineActive(element, lit),   // the underline's swell runs while the word is lit (held through its answer)
   ownsTouch: element => scene.contains(element),   // src/touch.js drives the scene's touch responses
 });
+// The bullets (src/bullets.js, MOBILE-SPEC round two): each speaks once, holds long enough to be read, then steps back. Test builds:
+// ?media=key gives Creative production its Key light back in place of Frame (MOBILE-SPEC 5.2, the owner's A/B); production reads no knob.
+if (debugHooks && params.get('media') === 'key') $('.service[data-verb="frame"]').dataset.verb = 'key';
+const bullets = createBullets({
+  elements: document.querySelectorAll('.service'), text: textFeedback, labels, model, cage: anchor, lists: [...document.querySelectorAll('.services')], still,
+  ready: () => (entered || still()) && modalState === 'closed' && !document.hidden,   // ?still=1 never runs the entrance: its captions answer at once
+  captions: () => true, cageLive: () => sentinel.type !== 'static',
+  setIntent: value => { rowIntent = value; refreshIntent(); },
+  noteActivity: () => noteActivity(),
+  settled: () => { if (modalState === 'open') updateAmbient(); },   // the last exit under an open panel has played: the scene's frames stop
+});
+if (window.__tne) window.__tne.bullets = bullets;
 // The wordmark parallaxes opposite the camera, written from the same orbit cascade so the layers move as one rig.
 // The visitor light is scoped to the wordmark and the dialog: on :root it forced a document-wide style recalc per frame.
 const soft = { stiffness: 95, damping: 23 };
@@ -203,7 +217,7 @@ function refreshIntent() {
   if (still()) engage.jump(value); else engage.set(value);
 }
 function updateAmbient() {
-  looping = !still() && !document.hidden && modalState !== 'open';
+  looping = !still() && !document.hidden && (modalState !== 'open' || Boolean(model.verbs?.active()));   // a bullet's 2x exit plays out under the panel
   model.state.still = still();
   model.state.modal = modalState !== 'closed';
   sentinel.allowSimulation(!still() && modalState === 'closed');
@@ -228,13 +242,14 @@ function syncSparkle() {
 function applyMotionPolicy() {
   uniforms.u_motion.value = still() ? 0 : 1;
   if (still()) {
+    bullets.cancel('still');   // first: a lit bullet's caption goes at once (hideAll would run its clock back)
     labels.hideAll(); stopSentry();
     labels.cancelRoll();
     if (restoring) { restoring = false; if (current?.name !== 'verse') labels.setState(model.state.state); }   // still: the ledger is cleared, so is the word (the verse keeps PURPOSE)
     const t0 = model.state.tier0; if (t0.on) { t0.on = false; t0.since = -1; }
     animate(uniforms, current?.name === 'verse' ? { u_tier0: 0, u_classAmp: 0 } : { u_tier0: 0, u_classAmp: 0, u_tight: 0, u_warm: 0 }, { duration: 0 }).complete();   // the open verse owns warm/tight
-    model.rowHover(-1); rowIntent = 0; touch.cancel('still');
-    model.verbs?.clear(); verbGates.forEach(clearTimeout); verbGates.clear(); verbLinger.forEach(clearTimeout); verbLinger.clear();
+    rowIntent = 0; touch.cancel('still');
+    model.verbs?.clear();
   }
   updateAmbient(); refreshIntent(); resetServiceMotion(); sentinel.drawOnce();
 }
@@ -321,6 +336,7 @@ function visitPoint(clientX, clientY, input = 'mouse', target = null) {
 
 scene.addEventListener('pointermove', event => {
   if (modalState !== 'closed') return;
+  bullets.pointerAt(event.clientX, event.clientY, event.timeStamp, event.pointerType || 'mouse');   // the gate's speed, the mouse's corridor
   sparkle.pointer(event.clientX, event.clientY, event.pointerType || 'mouse');
   if (hoverHeld) { hoverHeld = false; setContactHover(contactSources.hover, 'hover'); }   // a hover held under a panel counts again once the pointer moves
   living?.pointer(event.clientX, event.clientY, event.pointerType || 'mouse');
@@ -347,6 +363,7 @@ scene.addEventListener('pointerdown', event => {
   if (still() || !entered || event.target.closest('button, a, input, textarea')) return;
   const [nx, ny] = toNdc(event.clientX, event.clientY);
   down = { x: event.clientX, y: event.clientY, t: event.timeStamp, touch: event.pointerType === 'touch' };   // a click has no animation of its own (owner's call); a touch tap still reads
+  if (event.pointerType === 'touch' && bulletAt(event)) return;   // the hand mute: a finger on a bullet never leans the cage (MOBILE-SPEC 4.2)
   model.pointer(nx, ny, event.timeStamp);
 }, { passive: true });
 scene.addEventListener('pointerup', event => {
@@ -355,8 +372,9 @@ scene.addEventListener('pointerup', event => {
     touch.up(event); return;
   }
   const tap = Boolean(down && down.touch && !still() && event.timeStamp - down.t < 250 && Math.hypot(event.clientX - down.x, event.clientY - down.y) < 8);
-  const rowTap = tap && (living?.flags.has('drop') || verbsOn) && event.target.closest('.service');
-  living?.up(event.clientX, event.clientY, event.pointerType || 'mouse', { tap, target: event.target, id: event.pointerId });
+  const bullet = event.pointerType === 'touch' ? bulletAt(event) : null;   // between two words counts as the nearer one (no dead taps)
+  const rowTap = tap && (living?.flags.has('drop') || verbsOn) && bullet;
+  living?.up(event.clientX, event.clientY, event.pointerType || 'mouse', { tap, target: bullet || event.target, id: event.pointerId });
   if (tap && !rowTap) {
     // Tap: a wave from the finger across the cage and the three nearest readings for 1.5 s.
     const [nx, ny] = toNdc(event.clientX, event.clientY);
@@ -367,6 +385,7 @@ scene.addEventListener('pointerup', event => {
   down = null;
   if (event.pointerType === 'touch') { sparkle.leave(); touch.up(event); }   // the hand leaves; a held selection lingers (src/touch.js)
 }, { passive: true });
+function bulletAt(event) { return event.target.closest?.('.service') || bullets.nearestAt(event.clientX, event.clientY); }
 function leaveHand() {
   pointerIntent = 0; setPointerElement(null); refreshIntent(); model.leave(); rails.leave(still());
   if (living?.flags.has('exits')) {   // L0: the promise's blue light and the wordmark light leave with the pointer (their own springs)
@@ -383,6 +402,7 @@ function leaveScene(event) {
   }
   sparkle.leave();
   living?.leave(event?.pointerType || 'mouse');
+  bullets.pointerGone();
   leaveHand();
 }
 scene.addEventListener('pointerleave', leaveScene);
@@ -405,8 +425,7 @@ function ring(lon) {
   animate(uniforms, { u_ringPhase: [0, 1] }, { duration: .6, ease: [0.16, 1, 0.3, 1] }).then(() => animate(uniforms, { u_ringAmp: 0 }, { duration: .4 }));
 }
 
-// The rows are plain text, but their hover is felt in the scene: a dotted packet runs the meridian above the
-// word; a row-1 word lights its asset class and prints its own reading; a row-2 word answers with its cage verb signature.
+// The rows are plain text, but their hover is felt in the scene: src/bullets.js (each word's thread, signature and caption).
 // The verse is a control, but it answers in light alone: its hairline warms and the ember warms behind it,
 // a preview of where the verse panel will come from.
 // The promise's blue visitor light: where the pointer is (px in the phrase) and how near it is (0 far .. 1 on the words).
@@ -434,58 +453,7 @@ function verseHoverChanged(active, pace) {
     if (active) verseWarmIn = control;
   }
 }
-let classAmpIn = null, verseWarmIn = null;   // the row-1 and verse entrances: a touch's pull waits for them (src/touch.js)
-function rowTheta(element) {
-  const rect = element.getBoundingClientRect(), row = element.closest('.services').getBoundingClientRect();
-  return clamp((rect.left + rect.width / 2 - (row.left + row.width / 2)) / Math.max(1, row.width / 2), -1, 1);
-}
-function rowLon(element) { return rowTheta(element) * 1.15; }
-// Living verbs: a row-2 word's signature starts after 250 ms continuously on it (a sweep shows packets only); a touch
-// starts it at once. Leaving plays the entrance backwards; moving straight to another word snaps the old one (x1.6).
-const verbGates = new Map(), verbLinger = new Map(), verbBorn = new Map();
-function rowTwo(element, active, theta, pace) {
-  const verbs = model.verbs, name = element.dataset.verb;
-  if (!verbs || !name) return;
-  const isTouch = lastPointerType === 'touch' || lastPointerType === 'pen';
-  if (active) {
-    rowIntent = .5; refreshIntent();
-    verbs.snapExiting();
-    clearTimeout(verbLinger.get(name)); verbLinger.delete(name);
-    const go = () => { verbGates.delete(name); if (livingTokens.has('g0')) return; const s = verbs.enter(name, { theta, forward: model.cam.forward, legs: livingTokens.has('tp3') ? 3 : 2 }); verbBorn.set(name, performance.now() - (s?.tau || 0)); };
-    clearTimeout(verbGates.get(name));
-    if (isTouch) go(); else verbGates.set(name, setTimeout(go, 250));
-  } else {
-    rowIntent = 0; refreshIntent();
-    if (verbGates.has(name)) { clearTimeout(verbGates.get(name)); verbGates.delete(name); return; }
-    verbs.exit(name, pace === 'snap' ? 1.6 : 1);
-  }
-}
-function rowActive(element, active, event, pace) {
-  if (!element.matches('.service')) return;
-  if (verbsOn && element.dataset.row === '2' && !active && still()) { model.verbs?.clear(); rowIntent = 0; refreshIntent(); sentinel.drawOnce(); return; }
-  if (!active && still()) {   // always tear down; while still, set now and redraw instead of tweening
-    animate(uniforms, element.dataset.row === '1' ? { u_classAmp: 0 } : { u_tight: 0, u_warm: 0 }, { duration: 0 }).complete();
-    if (element.dataset.row === '1') { model.rowHover(-1); rowIntent = 0; refreshIntent(); }
-    sentinel.drawOnce(); return;
-  }
-  if (still() || !entered) return;
-  // Map the word's position across its row to ±66° of longitude: outer words run the limb meridians, inner words the front.
-  const theta = rowTheta(element), lon = theta * 1.15;
-  const snap = !active && pace === 'snap';           // a touch letting go: the entrance reversed, 0.625x as long
-  if (active) ring(lon);
-  if (element.dataset.row === '1') {
-    const c = CLASS[element.dataset.class];
-    if (active) { uniforms.u_classSel.value = c; classAmpIn = animate(uniforms, { u_classAmp: 1 }, { duration: .2 }); model.rowHover(c, lon, ROW_READING[c]); rowIntent = .5; }
-    else { animate(uniforms, { u_classAmp: 0 }, { duration: snap ? .125 : .4 }); model.rowHover(-1); rowIntent = 0; }
-    refreshIntent();
-  } else {
-    if (verbsOn) {
-      rowTwo(element, active, theta, pace);
-    } else {
-      if (current?.name !== 'verse') animate(uniforms, { u_tight: active ? 1 : 0, u_warm: active ? 1 : 0 }, snap ? { duration: .19, ease: easeBack } : { duration: active ? .3 : .8, ease });
-    }
-  }
-}
+let verseWarmIn = null;   // the verse's entrance: a touch's pull waits for it (src/touch.js)
 
 const inDialog = element => [dialog, verseDialog].some(d => d.contains(element));
 document.addEventListener('focusin', event => {
@@ -662,10 +630,14 @@ const textKind = (match, steal, extra = {}) => ({
 });
 const touch = createTouchSelect({
   scene, cage: anchor, still,
+  owns: el => bullets.holds(el), nearest: (x, y) => bullets.nearestAt(x, y), elsewhere: () => bullets.elsewhere(),
   kinds: [
+    // a bullet: its light and its answer belong to src/bullets.js (the dots stay dark under a finger; the hold window is the bullet's)
     textKind('.service', true, {
-      enter(el, how, origin) { const before = classAmpIn; textFeedback.slide(el, true, { origin }); awaitEntrance(el, before, el.dataset.row === '1' ? classAmpIn : null); },
-      pull(el, P) { if (el.dataset.row === '1' && pullReady(el)) setImmediateMotion(uniforms, { u_classAmp: 1 + .35 * P }); },   // its class brightens under tension
+      bullet: true, handoffMs: BULLET.slideHandoffMs,
+      enter(el, how, origin) { textFeedback.slide(el, true, { origin, dots: false }); bullets.touchDown(el, how); },
+      leave(el, how) { textFeedback.slide(el, false, { pace: how === 'snap' ? 'snap' : null }); bullets.touchLeave(el, how); },
+      pull(el, P) { bullets.pull(el, P); },   // its signature brightens under tension (x 1 + .25 P, once its entrance is in)
     }),
     { match: '#open-contact', steal: true, radius: [80, 64, 104],
       enter(el, how, origin, x, y) {
@@ -692,8 +664,7 @@ const touch = createTouchSelect({
   hand: {
     point: touchPoint,
     leave: leaveHand,
-    reassert(el) {   // after a held lift: model.leave() cleared the row's reading; the selection keeps it while it lingers
-      if (el.matches('.service[data-row="1"]') && !still() && entered) { const c = CLASS[el.dataset.class]; model.rowHover(c, rowLon(el), ROW_READING[c]); }
+    reassert(el) {   // after a held lift: the selection keeps its engagement while it lingers (a bullet's caption is its own, src/bullets.js)
       const engaged = el.closest('[data-react]');
       setPointerElement(engaged); pointerIntent = engaged ? targetIntent(engaged) : 0; refreshIntent();
     },
@@ -837,7 +808,7 @@ function openDialog(d, origin = d.origin) {
   stopModalAnimations();
   if (wasClosed) { returnFocus = origin; d.dialog.showModal(); d.openedAt = performance.now(); }
   current = d;
-  modalState = 'opening'; idle.jump(0); clearTimeout(idleTimer); stopSentry(); labels.hideAll(); touch.cancel('modal');
+  modalState = 'opening'; idle.jump(0); clearTimeout(idleTimer); stopSentry(); bullets.cancel('modal'); labels.hideAll(); touch.cancel('modal');
   d.surface.scrollTop = 0; d.focus(); updateAmbient(); d.onOpen();
   if (reducedMotion.matches) {
     d.surface.style.transform = 'none'; d.surface.style.opacity = '1';

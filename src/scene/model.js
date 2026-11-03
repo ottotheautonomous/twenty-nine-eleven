@@ -188,7 +188,7 @@ export function createModel(shape, uniforms) {
     lean[0].step(clamp(leanAim[0], -1.5, 1.5), ratio); lean[1].step(clamp(leanAim[1], -1.5, 1.5), ratio);
     // 4. camera for this frame
     computeCamera(cam, u, view, { yaw: s.yaw, pitch: s.pitch }, [lean[0].value, lean[1].value]);
-    if (api.verbs && motion && s.simulate) api.verbs.step(Math.min(Math.max(dtMs, 0), 100));   // living verbs: stepped on the frame clock (clamped as the model)
+    if (api.verbs && motion && (s.simulate || s.modal)) api.verbs.step(Math.min(Math.max(dtMs, 0), 100));   // living verbs: stepped on the frame clock (clamped as the model); a panel's 2x retire plays under it
     if (api.verbs?.active()) { api.verbs.params(); api.verbs.applyKey(cam); }   // Creative production's key light swings on the verb's entrance clock (and back on its exit)
     // 4b. Argon's elastic grid shield (test builds, ?shield=1; null otherwise)
     if (s.shield?.on) {
@@ -336,7 +336,7 @@ export function createModel(shape, uniforms) {
       s.onGreet?.(Math.asin(clamp(tmp3[0], -1, 1)));
     }
   }
-  function leave() { s.inScene = false; s.returning = true; s.loseAt = performance.now(); rowHover(-1); }
+  function leave() { s.inScene = false; s.returning = true; s.loseAt = performance.now(); rowHover(); }
   function press(nx, ny) {
     s.trail.pressDisc = true;
     s.trail.ax = s.trail.bx = nx * 0.5 + 0.5; s.trail.ay = s.trail.by = ny * 0.5 + 0.5;
@@ -354,19 +354,9 @@ export function createModel(shape, uniforms) {
     s.tapNodes.forEach((i) => { hold[i] = until; });
     return [p[0], p[1], p[2]];
   }
-  // Row-1 hover: the class node nearest the word's rim point links and prints the word's own reading. On wrapped and
-  // phone layouts a word sits elsewhere and its nearest member can be far round the cage: then the class's own anchor
-  // (shape.js, on the lower front rim under the word's desktop position) takes it.
-  function rowHover(classIndex, lon = 0, reading = null) {
-    if (s.forcedNode >= 0 && hold[s.forcedNode] === Infinity) hold[s.forcedNode] = 0;
-    if (classIndex < 0) { s.forcedNode = -1; s.forcedText = null; return; }
-    const rim = [Math.sin(lon), -1.2, Math.cos(lon)], l = Math.hypot(...rim), p = rim.map((x) => x / l);
-    const [node] = nearestClassed(shape, p, 1, classIndex);
-    const q = node >= 0 ? nodeAt(shape, node) : null;
-    const near = q && Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]) < 0.6;   // a member under the word, or the class's own anchor
-    s.forcedNode = near ? node : (shape.anchors?.[classIndex] ?? node ?? -1);
-    if (s.forcedNode >= 0) { hold[s.forcedNode] = Infinity; if (reading) s.forcedText = reading; }
-  }
+  // Round one's row-1 hover (a forced class node and its reading) is gone with round two's bullets (src/bullets.js prints their
+  // captions itself): only the clear remains, for leave().
+  function rowHover() { s.forcedNode = -1; s.forcedText = null; }
 
   const api = {
     state: s, cam, plexus, trailGrid, shape, flow, verbs: null, step, drawStill, pointer, press, tap, enter, leave, rowHover,

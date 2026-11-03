@@ -105,7 +105,9 @@ void main() {
 // 1 - far d^curve; the smoked glass exp(-smoke L), L the view ray's path inside the unit sphere in front of the grain (0 on the front
 // hemisphere, the chord behind, fading to 0 at the limb: no seam); the rim (off); vFTint the far tint (RENDER_FS: toward the ember tone,
 // or COLORS.mid when negative, at equal luminance, before the trail and fast terms so the breach rim stays silver). uView[3].xyz is the
-// sphere's centre in view space. On vBoost (colour) only: the alpha, the eclipse's coverage, never sees it. Test builds: uFormMode
+// sphere's centre in view space. On vBoost (colour) only: the alpha, the eclipse's coverage, never sees it. The signatures' own light
+// (sw: vAdd x vMul's share of vBoost) takes the glass at FORM.sig of its optical density, F^sig (uFormT: tint, sig): a back-half signature
+// still dims with depth, less than the passive dust (the RC polish ruling, 2026-10-18). Test builds: uFormMode
 // 0 all / 1 front only / 2 back only / 3 the depth-mirrored cage (split captures). GLSL comments ship in the bundle: kept short.
 export const RENDER_VS = FLOW_GLSL + `
 uniform float uDepthTone;
@@ -122,19 +124,23 @@ uniform vec3 uEmberView;     // the ember, view space
 uniform vec3 uEmberLit;      // (reach sigma R, depth-split softness R, 3D falloff radius R)
 uniform vec2 uBead;          // the per-grain bead gain's range (lo, hi), eased with the grain count (webgl.js drawOpts)
 uniform float uScatterR;     // the forward scatter's own view-plane reach (R), never the cast's
-uniform vec4 uForm; uniform float uFormTint; out float vFTint;
+uniform vec4 uForm; uniform vec2 uFormT; out float vFTint;
 ${DBG ? 'uniform float uFormMode;' : ''}
 // PROTOTYPE living verbs (LIVING-SPEC 4): the six row-2 signatures, light placed in home space; each block is uniform-gated
 uniform vec3 uRingN[10], uRingE1[10], uRingE2[10];   // the ten great circles (world): normal and the frame of their along-ring angle
-uniform vec4 uVRes; uniform vec3 uVResA;   // Resolve: (front rad, band phase, on, phone crest light), anchor
-uniform vec4 uVAp;           // Aperture: (radius R, light, attention, on)
-uniform vec4 uVCo[6];        // Compose: per edge (ring, a0, len, light); ring < 0 = none
+uniform vec4 uVRes; uniform vec3 uVResA;   // Resolve: (front rad, band phase, on, crest light), anchor
+uniform vec4 uVAp;           // Aperture: (radius R, light, attention, ring sigma R; 0 = off)
+uniform vec4 uVCo[36];       // Compose: per edge (ring, a0, len, light); ring < 0 = none
 uniform vec4 uVCoB;          // Compose: (bleed share of the edge light, bleed reach rad, on, -)
-uniform vec4 uVTpL[3];       // Toolpath: per leg (ring, start angle, dir, len)
-uniform vec4 uVTp;           // Toolpath: (head s rad, head light, tau ms, on)
+uniform vec4 uVTpL[4];       // Toolpath: per leg (ring, start angle, dir, len)
+uniform vec4 uVTp;           // Toolpath: (head s rad, head light, tau ms, cut light; 0 = off)
 uniform vec4 uVTpT;          // Toolpath: (plunge ms, dwell ms, feed rad/ms, legs)
+uniform vec4 uVTpH;          // Toolpath: (the hot cut's light, its fade ms, the tone's cooling ms, the cut's age offset ms in the hold)
 uniform float uVEdL[10], uVEdS[10]; uniform float uVEd;   // Edit: per-ring light delta and grain size; on
+uniform vec4 uVFr;
+uniform vec4 uV1, uVSe[2], uVSc, uVWa, uVCu, uVPr[4], uVRl[8];
 uniform vec3 uTGlint, uTWhite, uTDawn;
+uniform vec4 uThread[2], uThreadTail[4];   // the thread (NO_THREAD below)
 out float vLight, vSpeed, vFade, vD2, vBuilt, vBoost, vGrow, vOcc, vEk, vLimb, vBead, vSk; out vec3 vToE; out vec4 vTint;
 void main() {
   int w = textureSize(uHome, 0).x;
@@ -154,54 +160,100 @@ void main() {
   float sentry = uSentry > 0.0 ? 0.15 * exp(-pow((0.5 + 0.5 * dot(normalize(home), uKey) - (1.0 - uSentry)) / 0.08, 2.0)) : 0.0;
   float flick = r < 0.08 ? 0.6 + 0.4 * sin(0.8 * uTime + 97.0 * r) * sin(1.73 * uTime + 31.0 * r) : 1.0;
   // ---- PROTOTYPE living verbs ----
-  float vAdd = 0.0, vMul = 1.0, vSz = 1.0; vec3 tRgb = vec3(0.0); float tW = 0.0;
+  float vAdd = 0.0, vMul = 1.0, vSz = 1.0, hot = 0.0; vec3 tRgb = vec3(0.0); float tW = 0.0;
   int rk = kf; float rth = 0.0;                        // the grain's own ring (exact, packed in home.w): a nearest-ring guess popped at crossings
-  if (uVCoB.z > 0.0 || uVTp.w > 0.0 || uVEd > 0.0) rth = atan(dot(home, uRingE2[rk]), dot(home, uRingE1[rk]));   // its angle along the ring
+  float rE = 0.0, em = 1.0; vec2 qE = vec2(0.0);
+  if (uVRes.z + uVAp.w + uVCoB.z + uVTp.w + uVEd + uVFr.w + dot(uV1, vec4(1.0)) + uVSc.y + uVWa.z > 0.0) { qE = (uView * vec4(home, 1.0)).xy - uEmberView.xy; rE = length(qE); em = smoothstep(0.24, 0.32, min(rE, min(length(vp.xy - uEmberView.xy), length(vp.xy * (uEmberView.z / vp.z) - uEmberView.xy)))); }
+  if (uVCoB.z > 0.0 || uVTp.w > 0.0 || uVEd > 0.0 || uV1.x + uV1.y > 0.0) rth = atan(dot(home, uRingE2[rk]), dot(home, uRingE1[rk]));   // its angle along the ring
   if (uVRes.z > 0.0) {         // Resolve: the twinkle falls into step behind a coherence front from the anchor; its mean is kept
     float gc = acos(clamp(dot(normalize(home), uVResA), -1.0, 1.0));
-    float c = smoothstep(0.0, 0.6, uVRes.x - gc), band = sin(2.4 * gc - uVRes.y);
+    float c = smoothstep(0.0, 0.6, uVRes.x - gc) * em, band = sin(2.4 * gc - uVRes.y);
     if (r < 0.08) flick = 0.6 + 0.4 * mix(sin(0.8 * uTime + 97.0 * r) * sin(1.73 * uTime + 31.0 * r), band, c);
     else if (r < 0.22) vMul *= 1.0 + 0.4 * c * band;   // the set grows from 8 % to 22 %; new members twinkle about 1, so no light is added
-    vAdd += uVRes.w * c * smoothstep(0.5, 1.0, band);   // phones only: the crests +0.12
+    vAdd += uVRes.w * c * smoothstep(0.5, 1.0, band);   // the crests behind the front
   }
   if (uVAp.w > 0.0) {          // Aperture: a view-space ring closing on the ember; outside it the cage gives 6 % to the attention
-    float rs = length((uView * vec4(home, 1.0)).xy - uEmberView.xy);
-    float ap = uVAp.y * exp(-pow((rs - uVAp.x) / 0.05, 2.0)) * (1.0 - 0.5 * smoothstep(0.7, 1.0, rs)) * smoothstep(0.24, 0.3, rs);
-    vAdd += ap; vMul *= 1.0 - uVAp.z * smoothstep(uVAp.x, uVAp.x + 0.08, rs);
+    float ap = uVAp.y * exp(-pow((rE - uVAp.x) / uVAp.w, 2.0)) * (1.0 - 0.5 * smoothstep(0.7, 1.0, rE));
+    vAdd += ap; vMul *= 1.0 - uVAp.z * smoothstep(uVAp.x, uVAp.x + 0.08, rE);
   }
   if (uVCoB.z > 0.0) {         // Compose: one cell's edges, each lit whole at once; then light bleeds past its corners
-    for (int i = 0; i < 6; i++) {
+    float co = 0.0;
+    for (int i = 0; i < 36; i++) {
+      if (float(i) >= uVCoB.w) break;
       vec4 e = uVCo[i];
       if (e.x < 0.0 || int(e.x + 0.5) != rk) continue;
       float u = mod(rth - e.y + 3.14159265, 6.2831853) - 3.14159265;        // along the edge from its first corner
       float inside = smoothstep(-0.025, 0.0, u) * smoothstep(e.z + 0.025, e.z, u);
       float out_ = max(-u, u - e.z), bl = out_ > 0.0 ? 1.0 - smoothstep(0.0, uVCoB.y, out_) : 0.0;
-      float add = e.w * (inside + uVCoB.x * bl * bl * (1.0 - inside));
-      vAdd += add; tRgb += uTGlint * add; tW += add;
+      co += e.w * (inside + uVCoB.x * bl * bl * (1.0 - inside));
     }
+    co = min(co, 1.0); vAdd += co; tRgb += uTGlint * co; tW += co;
   }
-  if (uVTp.w > 0.0) {          // Toolpath: a white-hot head at constant feed; the cut behind it holds and cools from dawn to silver
+  if (uVTp.w > 0.0) {          // Toolpath: a white-hot head at constant feed (the spark a sprite) and the cut behind it, all its own light above the cap; the cut holds, cooling from white through dawn to a straw heat tint
     float U = 0.0, tAt = uVTpT.x;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
       if (float(i) >= uVTpT.w) break;
       vec4 L = uVTpL[i];
       if (int(L.x + 0.5) == rk) {
         float u = mod(L.z * (rth - L.y) + 3.14159265, 6.2831853) - 3.14159265;
         if (u > -0.15 && u < L.w + 0.15) {
           float uu = U + u;
-          float head = uVTp.y * exp(-pow((uu - uVTp.x) / 0.04, 2.0));
+          float head = uVTp.y * exp(-pow((uu - uVTp.x) / 0.035, 2.0));
           float inLeg = smoothstep(-0.02, 0.0, u) * smoothstep(L.w + 0.02, L.w, u);
-          float cut = 0.18 * inLeg * smoothstep(uVTp.x + 0.012, uVTp.x - 0.012, uu) * step(1e-3, uVTp.z - uVTpT.x);
-          float age = uVTp.z - (tAt + clamp(u, 0.0, L.w) / uVTpT.z);
-          float dawn = 1.0 - smoothstep(0.0, 500.0, age);
-          vAdd += head + cut;
-          tRgb += mix(uTDawn, uTWhite, exp(-pow((uu - uVTp.x) / 0.025, 2.0))) * head + uTDawn * (cut * dawn); tW += head + cut * dawn;
+          float m = inLeg * smoothstep(uVTp.x + 0.012, uVTp.x - 0.012, uu) * step(1e-3, uVTp.z - uVTpT.x);
+          float age = uVTp.z + uVTpH.w - (tAt + clamp(u, 0.0, L.w) / uVTpT.z);
+          float h = exp(-max(age, 0.0) / uVTpH.y), cw = m * uVTp.w * (1.0 - 0.5 * smoothstep(0.0, uVTpH.z, age));
+          hot += head + m * (uVTp.w + uVTpH.x * h);
+          tRgb += uTWhite * head + mix(uTDawn, uTWhite, h) * cw; tW += head + cw;
         }
       }
       tAt += L.w / uVTpT.z + uVTpT.y; U += L.w;
     }
   }
-  if (uVEd > 0.0) { vMul *= 1.0 + uVEdL[rk]; vSz *= uVEdS[rk]; }   // Edit: six rings fall back, the four face-on rings gain a little
+  if (uVFr.w > 0.0) {
+    vec2 q = abs(qE); float o = max(q.y - uVFr.x, q.x - uVFr.w), ln = uVFr.z * exp(-o * o / 0.0009);
+    vMul *= 1.0 - uVFr.y * smoothstep(-0.04, 0.04, o); vAdd += ln; tRgb += uTWhite * ln; tW += ln;
+  }
+  if (uVEd > 0.0) { vMul *= 1.0 + uVEdL[rk] * em; vSz *= uVEdS[rk]; }   // Edit: six rings fall back, the four face-on rings gain a little
+  if (uV1.x > 0.0) {   // Seal: on its ring's tube (its own grains and the strands where they cross it), the arcs within reach of the ring's lowest point, their two heads (the latch where they meet)
+    int k = int(uVSe[0].x + 0.5); float dn = dot(home, uRingN[k]) / uVSe[1].y;
+    float u = mod(atan(dot(home, uRingE2[k]), dot(home, uRingE1[k])) - uVSe[0].y + 3.14159265, 6.2831853) - 3.14159265, R = uVSe[0].z;
+    float a = mod(u - R + 3.14159265, 6.2831853) - 3.14159265, b = mod(u + R + 3.14159265, 6.2831853) - 3.14159265;
+    float s = min(1.0, uVSe[0].w * (1.0 - smoothstep(R - 0.03, R + 0.03, abs(u))) + uVSe[1].x * (exp(-a * a / 0.0016) + exp(-b * b / 0.0016))) * exp(-dn * dn);
+    vAdd += s; tRgb += uTWhite * s; tW += s;
+  }
+  if (uVSc.y > 0.0) {   // Section: the strands where the plane cuts them, a faint poche below, the ticks where it meets the limb
+    float dy = home.y - uVSc.x, tq = length(vec3(abs(home.x) - sqrt(max(0.0, 1.0 - uVSc.x * uVSc.x)), dy, home.z));
+    float s = uVSc.y * exp(-dy * dy / (uVSc.z * uVSc.z)) + uVSc.w * exp(-tq * tq / 0.006);
+    vAdd += s + 0.06 * uVSc.y * (1.0 - smoothstep(-uVSc.z, uVSc.z, dy)); tRgb += uTGlint * s; tW += s;
+  }
+  if (uV1.z > 0.0) {   // Probe: three knocks (view-space rings growing out of the node), then the perimeter breaks there (a dark point, the strands about it lit)
+    vec2 v = (uView * vec4(home - uVPr[0].xyz, 0.0)).xy; float d = length(v), h = uVPr[0].w + 1e-3, c = uVPr[3].y;
+    vec3 e = (vec3(d) - uVPr[1].xyz) / uVPr[1].w; float s = dot(uVPr[2].xyz, exp(-e * e)) + uVPr[2].w * smoothstep(c, c + 0.04, d) * (1.0 - smoothstep(0.5 * h, h, length(v - uVPr[3].zw)));
+    vMul *= mix(1.0, uVPr[3].x, (1.0 - smoothstep(c - 0.02, c + 0.02, d)) * em); vAdd += s; tRgb += uTWhite * s; tW += s;
+  }
+  if (uV1.y > 0.0) for (int i = 0; i < 8; i++) {   // Relays: each switched node's stretch of strand
+    vec4 L = uVRl[i];
+    if (int(L.x + 0.5) == rk) { float u = abs(mod(rth - L.y + 3.14159265, 6.2831853) - 3.14159265), s = L.w * (1.0 - smoothstep(L.z - 0.02, L.z + 0.02, u)); vAdd += s; tRgb += uTWhite * s; tW += s; }
+  }
+  if (uVWa.z > 0.0) {   // Watch: a beam from the ember, a view-space wedge with crisp edges (0.32-1.05 R); either side of it the cage dims a little
+    float a = abs(mod(atan(qE.y, qE.x) - uVWa.x + 3.14159265, 6.2831853) - 3.14159265), rad = smoothstep(0.3, 0.36, rE) * (1.0 - smoothstep(0.98, 1.06, rE));
+    float b = 1.0 - smoothstep(uVWa.y - 0.021, uVWa.y + 0.021, a), s = uVWa.z * b * rad;
+    vAdd += s; tRgb += uTGlint * s; tW += s; vMul *= 1.0 - uVWa.w * (1.0 - b) * rad * (1.0 - smoothstep(0.9, 1.6, a));
+  }
+  if (uV1.w > 0.0) { vMul *= mix(1.0, uVCu.y + uVCu.w * qE.x, em); tRgb += mix(uTDawn, uTWhite, uVCu.z) * uVCu.x; tW += uVCu.x; }   // Cue: the level (its focus a slope across the view), and the tone at equal luminance
+  vAdd = (min(vAdd, 1.0) + hot) * em; tW = min(tW, 1.0 + hot) * em;
+  if (uThread[0].w + uThread[1].w > 0.0) {
+    float th = 0.0;
+    for (int i = 0; i < 2; i++) {
+      vec4 h = uThread[i], t1 = uThreadTail[2 * i], t2 = uThreadTail[2 * i + 1];
+      if (h.w <= 0.0) continue;
+      vec3 d0 = home - h.xyz, d1 = home - t1.xyz, d2 = home - t2.xyz;
+      th += h.w * (exp(-100.0 * dot(d0, d0)) + t1.w * exp(-100.0 * dot(d1, d1)) + t2.w * exp(-100.0 * dot(d2, d2)));
+    }
+    th *= smoothstep(0.24, 0.32, length((uView * vec4(home, 1.0)).xy - uEmberView.xy)) * (1.0 - smoothstep(0.17, 0.22, home.y));
+    vAdd += th; tRgb += uTWhite * th; tW += th;
+  }
   vTint = tW > 0.0 ? vec4(tRgb / tW, clamp(tW / (1.0 + vAdd), 0.0, 1.0)) : vec4(0.0);
 
   float dfr = length((uView * vec4(home, 1.0)).xy) - uReset.x;          // the resync ring: view-space radius from the ember
@@ -214,6 +266,7 @@ void main() {
   float hk = 1.0 - smoothstep(0.0, 1.1 * uHand.x, length(dp - uHandDir * along)); hk *= hk * mix(1.0, uHand.y, smoothstep(-0.2, 0.2, along));
   float touch = uWake * hk;                                            // at most +HAND.glow boost (1.6): a brisk pass puts <= 4 bloom blocks over 0.8 (measured)
   vBoost = (1.0 + 1.5 * (ring + tap) + 0.25 * wave + sentry + touch + vAdd) * vMul;   // the resync ring crosses the dense limb: x0.25 keeps the wider tube to <= 3 bloom blocks
+  float sw = vAdd * vMul / max(vBoost, 1e-4);
   // beads: a per-grain gain, skewed g^3 (mean 0.8 on every tier), so the wide 393k tube reads as a beaded ridge, not a soft band (a
   // uniform 0.5-1.7 spread barely moved the bead contrast). 393k: 0.2-2.6; the 32-131k tiers (phones, uhd) take a milder 0.45-1.85, or
   // their few bright grains stand apart as sand in a faint body. fract(r * 61.7): a second random. vBead: the same gain over its mean
@@ -227,8 +280,9 @@ void main() {
     if (uForm.z > 0.0) { float tg = length(vp.xyz); vec3 rd = vp.xyz / max(tg, 1e-4); float b = dot(rd, cV), disc = b * b - dot(cV, cV) + 1.0;
       if (disc > 0.0) { float sq = sqrt(disc); L = clamp(tg - (b - sq), 0.0, 2.0 * sq); } }
     float e = 1.0 - min(1.0, abs(z)); e *= e;
-    vBoost *= (1.0 - uForm.x * pow(d, uForm.y)) * exp(-uForm.z * L) * (1.0 + uForm.w * e * e);
-    vFTint = uFormTint * smoothstep(0.35, 1.0, d); }
+    float F = (1.0 - uForm.x * pow(d, uForm.y)) * exp(-uForm.z * L);
+    vBoost *= mix(F, pow(F, uFormT.y), sw) * (1.0 + uForm.w * e * e);
+    vFTint = uFormT.x * smoothstep(0.35, 1.0, d); }
   vGrow = grow;
   vLimb = mix(0.25, 1.0, smoothstep(0.1, 0.6, abs((uView * vec4(normalize(home), 0.0)).z)));   // 1 face-on .. 0.25 edge-on (the wide tube stacks there)
   // The ember sits inside the cage. Only particles NEARER than it cover it (alpha = coverage, read by the ember pass), soft across
@@ -293,6 +347,18 @@ export const PARTICLE_CFG = Object.freeze({
   sizePx: 1.48, intensity: 0.032, fastRange: [0.003, 0.005], blurRange: [0.002, 0.007],
 });
 
+// The bullets' thread in RENDER_VS (MOBILE-SPEC 4.1; its GLSL carries no comments: they ship in the bundle): uThread, two heads (home xyz,
+// amp; 0 = none), uThreadTail, two tail samples each (xyz, weight); a warm-white head (sigma 0.10 R) and its tail, light only, never on the
+// centre light (the ember mask), never above +10 deg. R2.2 (MOBILE-SPEC 5): rE / em, the grain's view-plane distance to the ember and
+// the mask (0.24-0.32 R) every signature's added light and tint carry (Resolve's order and Edit's rings too); uVFr, Frame: (matte half-height R, dim,
+// edge-line light, matte half-width R; 0 = off), the cage beyond the frame (a rectangle about the ember) falls to 1 - dim over a 0.04 R
+// edge, the edge a faint warm-white line (sigma 0.03 R); uVAp.w and uVTp.w carry Aperture's ring sigma and Toolpath's cut light (0 = off).
+// R2.7 (RC polish): em reads the nearest of the grain's home, where it is drawn (its flow offset) and where that lands on screen (FORM's
+// nearer camera draws a back grain nearer the light than its view radius): a signature's light, through less glass now, still lands
+// nowhere inside 0.24 R on screen, and the mask never lets more light in than before.
+// R2.2 fix: Compose's module has up to 18 edges, two in a crossfade (uVCoB.w of them; their light, bleed included, capped at +1.0),
+// Toolpath up to 4 legs. Each block is uniform-gated: nothing at rest.
+const NO_THREAD = new Float32Array(8);
 export function createParticles(gl, caps, { noiseSrc, side = [256, 256], state32 = false, homes }) {
   const [W, H] = side;
   const fmt = state32 ? { internal: gl.RGBA32F, type: gl.FLOAT } : { internal: gl.RGBA16F, type: gl.HALF_FLOAT };
@@ -389,18 +455,22 @@ export function createParticles(gl, caps, { noiseSrc, side = [256, 256], state32
     if (VP) {   // living verbs
       const Rv = VP.resolve, A = VP.aperture, C = VP.compose, T = VP.toolpath, E = VP.edit;
       gl.uniform4f(r.uVRes, Rv.front, Rv.band, Rv.on, Rv.crest); gl.uniform3fv(r.uVResA, Rv.a);
-      gl.uniform4f(r.uVAp, A.radius, A.light, A.att, A.on);
+      gl.uniform4f(r.uVAp, A.radius, A.light, A.att, A.on * A.sigma); gl.uniform4f(r.uVFr, VP.frame.half, VP.frame.dim, VP.frame.line, VP.frame.on * VP.frame.halfX);
       gl.uniform4fv(r['uVCo[0]'] || r.uVCo, C.edges); gl.uniform4f(r.uVCoB, C.bleed, 0.35, C.on, C.n);
-      gl.uniform4fv(r['uVTpL[0]'] || r.uVTpL, T.legs); gl.uniform4f(r.uVTp, T.s, T.head, T.tau, T.on); gl.uniform4f(r.uVTpT, T.plunge, T.dwell, T.feed, T.n);
+      gl.uniform4fv(r['uVTpL[0]'] || r.uVTpL, T.legs); gl.uniform4f(r.uVTp, T.s, T.head, T.tau, T.on * T.cut); gl.uniform4f(r.uVTpT, T.plunge, T.dwell, T.feed, T.n); gl.uniform4f(r.uVTpH, T.hot, T.hotMs, T.coolMs, T.off);
       gl.uniform1fv(r['uVEdL[0]'] || r.uVEdL, E.light); gl.uniform1fv(r['uVEdS[0]'] || r.uVEdS, E.size); gl.uniform1f(r.uVEd, E.on);
       gl.uniform1f(r.uKeyWarm, VP.key.warm);
-    } else { gl.uniform4f(r.uVRes, 0, 0, 0, 0); gl.uniform4f(r.uVAp, 0, 0, 0, 0); gl.uniform4f(r.uVCoB, 0, 0, 0, 0); gl.uniform4f(r.uVTp, 0, 0, 0, 0); gl.uniform1f(r.uVEd, 0); gl.uniform1f(r.uKeyWarm, 0); }
+      gl.uniform4fv(r.uThread, VP.thread); gl.uniform4fv(r.uThreadTail, VP.threadTail);
+      gl.uniform4f(r.uV1, VP.seal.on, VP.relays.on, VP.probe.on, VP.cue.on); gl.uniform4fv(r['uVRl[0]'] || r.uVRl, VP.relays.u); gl.uniform4fv(r['uVPr[0]'] || r.uVPr, VP.probe.u); gl.uniform4fv(r['uVSe[0]'] || r.uVSe, VP.seal.u); gl.uniform4fv(r.uVCu, VP.cue.u);
+      { const u = VP.watch.u, o = VP.watch.on; gl.uniform4f(r.uVWa, u[0], u[1], u[2] * o, u[3] * o); }
+      { const u = VP.section.u, o = VP.section.on; gl.uniform4f(r.uVSc, u[0], u[1] * o, u[2], u[3] * o); }
+    } else { gl.uniform4f(r.uV1, 0, 0, 0, 0); gl.uniform4f(r.uVSc, 0, 0, 0, 0); gl.uniform4f(r.uVWa, 0, 0, 0, 0); gl.uniform4fv(r.uThread, NO_THREAD); gl.uniform4f(r.uVRes, 0, 0, 0, 0); gl.uniform4f(r.uVAp, 0, 0, 0, 0); gl.uniform4f(r.uVFr, 0, 0, 0, 0); gl.uniform4f(r.uVCoB, 0, 0, 0, 0); gl.uniform4f(r.uVTp, 0, 0, 0, 0); gl.uniform1f(r.uVEd, 0); gl.uniform1f(r.uKeyWarm, 0); }
     gl.uniform1f(r.uIntensity, opts.intensity); gl.uniform1f(r.uWrapR, cfg.wrap); gl.uniform1f(r.uEmberLevel, opts.emberLevel);
     gl.uniform1f(r.uEngage, u.u_engage.value); gl.uniform1f(r.uDim, u.u_dim.value);
     { const bd = opts.bead || [0.2, 2.6]; gl.uniform2f(r.uBead, bd[0], bd[1]); }
     gl.uniform2fv(r.uFastRange, cfg.fastRange); gl.uniform2fv(r.uBlurRange, cfg.blurRange); gl.uniform2f(r.uInvRes, opts.invRes[0], opts.invRes[1]);
     { const fl = api.flow; gl.uniform3fv(r['uFlowAx[0]'] || r.uFlowAx, fl.axes); gl.uniform3fv(r['uFlowRot[0]'] || r.uFlowRot, fl.rot); gl.uniform1i(r.uFlowN, fl.N); gl.uniform1f(r.uDepthTone, FLOW.depth); }
-    gl.uniform4f(r.uForm, FORM.far, FORM.curve, FORM.smoke, FORM.rim); gl.uniform1f(r.uFormTint, FORM.tint); gl.uniform3fv(r.uColCool, COL_COOL); if (DBG) gl.uniform1f(r.uFormMode, FORM.mode || 0);   // FORM: read every frame (the lab)
+    gl.uniform4f(r.uForm, FORM.far, FORM.curve, FORM.smoke, FORM.rim); gl.uniform2f(r.uFormT, FORM.tint, FORM.sig); gl.uniform3fv(r.uColCool, COL_COOL); if (DBG) gl.uniform1f(r.uFormMode, FORM.mode || 0);   // FORM: read every frame (the lab)
     // colour adds; alpha (the near-layer coverage the ember reads) accumulates as 1 - prod(1 - a): bounded in [0, 1], order-free,
     // so the ember's 5-tap blur is a real penumbra instead of a dilation of saturated sums
     gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);

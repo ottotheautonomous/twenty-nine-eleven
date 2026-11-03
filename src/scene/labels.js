@@ -1,5 +1,5 @@
 import { animate, easeOut } from 'motion';
-import { decode, stopDecode, prepareClockedDecode } from './decode.js';
+import { decode, stopDecode, prepareClockedDecode, GLYPHS } from './decode.js';
 import { projectPx } from './camera.js';
 import { TIER0 } from './shape.js';
 
@@ -45,6 +45,10 @@ export function createLabels(root, instrument, shape) {
   };
   const pool = Array.from({ length: POOL }, () => make('readout'));   // before tier0: the layer's DOM order is the pool, tier0, (the dot)
   const tier0 = make('readout tier0');
+  const bcaps = [make('readout bullet-cap'), make('readout bullet-cap')];   // the bullets' captions (bulletShow below)
+  bcaps.forEach((el) => Object.assign(el, { __bullet: true, __owner: null, __redo: null, __decodedAt: 0, __instant: false, __mode: null }));
+  let lastCam = null, capTop = null;
+  addEventListener('resize', () => { capTop = null; const c = !lastCam && bcaps[0].__mode === 'C' && bcaps[0].__state !== 'idle' && stillCam(); if (c) placeCap(bcaps[0], false, c); }, { passive: true });   // the static tier's phone caption follows the still cage (a URL bar settling)
   const dot = document.createElement('span'); dot.className = 'readout-dot';
   const q = (sel) => instrument?.querySelector(sel);
   const valueEl = q('.instrument-value'), stateEl = q('.instrument-state'), findingsEl = q('.instrument-findings');
@@ -79,9 +83,9 @@ export function createLabels(root, instrument, shape) {
     const settle = () => {
       if (gen !== el.__gen) return;
       el.__clock = null; el.__t = to; paintLabel(el, to);
-      if (to === 0) release(el); else el.__state = 'shown';
+      if (to === 0) release(el); else { el.__state = 'shown'; if (el.__bullet) el.__decodedAt = performance.now(); }
     };
-    if (from === to || reduced()) { settle(); return; }   // reduced motion: arrive and leave at once, no clock
+    if (from === to || reduced() || el.__instant) { settle(); return; }   // reduced motion (and a still page's caption): arrive and leave at once, no clock
     el.__clock = animate(from, to, {
       duration: Math.abs(to - from) / rate, ease: 'linear',
       onUpdate: (t) => { if (gen !== el.__gen) return; el.__t = t; paintLabel(el, t); },
@@ -110,6 +114,7 @@ export function createLabels(root, instrument, shape) {
   // in | shown -> out: the clock runs back to 0 from wherever it is. An element already leaving is only re-timed.
   function beginExit(el, rate = 1) {
     if (el.__state === 'idle' || (el.__state === 'out' && el.__rate === rate)) return;
+    if (el.__redo) finishRedecode(el, false);   // a re-decode in flight lands on its new text, then the clock runs back from there
     if (el.__node !== null && bound.get(el.__node) === el) bound.delete(el.__node);
     runClock(el, 0, rate);
   }
@@ -125,6 +130,7 @@ export function createLabels(root, instrument, shape) {
     el.__node = null; el.__text = null; el.__lines = null; el.__clock = null; el.__t = 0; el.__state = 'idle'; el.__side = null;
     el.__w = undefined; el.__lift = 0;
     el.replaceChildren(); el.__decode = null; el.__op = '0'; el.style.opacity = '0';
+    if (el.__bullet) { el.__owner = null; el.__decodedAt = 0; el.__instant = false; el.__mode = null; el.__shown = null; el.style.removeProperty('--rule'); }
     stats.releases++;
   }
   function snap(el) { el.__gen++; el.__clock?.stop(); release(el); stats.snaps++; }   // pressure only: the most-faded leaver
@@ -140,13 +146,15 @@ export function createLabels(root, instrument, shape) {
 
   // Where a reading's row starts if nothing else is there: the node pushed out of the ember's halo, or on a phone / short
   // landscape screen the caption point above the sphere, clear of the wordmark. The only part of a readout's position that ever moves.
+  // A caption never starts above capTop (8 px plus the safe-area inset: style.css writes it as the layer's padding, which places
+  // nothing): on a short phone (a browser's toolbars, 375 x 553) the plate overlaps the cage's top rim instead of leaving the screen.
   function anchorOf(cam, node, phone, g, out, el = null) {
     if (phone) {
       const cx = cam.shellPx.x / cam.scaleX, top = (cam.height - cam.shellPx.y) / cam.scaleY - g.R;
       const right = shortLandscape.matches ? cx + g.R + 20 : cam.cssWidth - 8;
       const half = (el?.__w || 0) / 2;
       out.x = half > 0 ? Math.max(Math.ceil(8 + half), Math.min(cx, Math.floor(right - half))) : cx;
-      out.y = top - 26 - (el?.__lift || 0);
+      out.y = Math.max(capTop ??= parseFloat(root && getComputedStyle(root).paddingTop) || 8, top - 26 - (el?.__lift || 0));
       return out;
     }
     const p = nodePoint(cam, node); out.x = p.x; out.y = p.y;
@@ -171,6 +179,7 @@ export function createLabels(root, instrument, shape) {
     let best = null;
     const consider = (y) => {
       for (const e of pool) if (e.__side === side && (e.__state === 'in' || e.__state === 'shown') && overlaps(y, pitch, e)) return;
+      for (const e of bcaps) if (e.__side === side && e.__state !== 'idle' && overlaps(y, pitch, e)) return;
       const d = Math.abs(y - ay), db = best === null ? Infinity : Math.abs(best - ay);
       if (d < db - 1e-6 || (Math.abs(d - db) <= 1e-6 && y > best)) best = y;
     };
@@ -187,18 +196,22 @@ export function createLabels(root, instrument, shape) {
   // node among the readings staying in its column; a row a leaver still holds is given to no one until it is gone.
   // On phones and short landscape screens a single caption sits centred above the sphere.
   const pending = [], at = { x: 0, y: 0 }, g = { R: 0, ex: 0, ey: 0 };
-  shortLandscape.addEventListener('change', () => { for (const el of pool) if (el.__state !== 'idle') beginExit(el, RATE_HIDE); });
+  shortLandscape.addEventListener('change', () => { for (const el of [...pool, ...bcaps]) if (el.__state !== 'idle') beginExit(el, RATE_HIDE); });
+  const isPhone = (cam) => cam.cssWidth < 600 || shortLandscape.matches;
+  function geom(cam) { g.R = cam.shellPx.r / cam.scaleY; g.ex = cam.emberPx[0] / cam.scaleX; g.ey = (cam.height - cam.emberPx[1]) / cam.scaleY; }
   function position(labels, cam) {
     if (!cam.ready) return;
-    const phone = cam.cssWidth < 600 || shortLandscape.matches;
+    lastCam = cam;
+    const phone = isPhone(cam);
     if (phone && labels.length > 1) labels = labels.slice(0, 1);
-    g.R = cam.shellPx.r / cam.scaleY; g.ex = cam.emberPx[0] / cam.scaleX; g.ey = (cam.height - cam.emberPx[1]) / cam.scaleY;
+    geom(cam);
     // 1. reconcile: a live element whose node and text are still listed stays; every other live element leaves.
     for (const el of pool) el.__used = false;
     for (const l of labels) { const el = bound.get(l.node); if (el && el.__text === joined(l.text)) el.__used = true; else pending.push(l); }
     for (const el of pool) if (!el.__used && (el.__state === 'in' || el.__state === 'shown')) beginExit(el, 1);
     // 2. every readout on screen tracks its anchor (in the mode it bound in: a caption stays a caption).
     for (const el of pool) if (el.__state !== 'idle') { anchorOf(cam, el.__node, el.__side === 'C', g, at, el); el.__ax = at.x; el.__ay = at.y; }
+    for (const el of bcaps) if (el.__state !== 'idle') { anchorOf(cam, el.__node, el.__mode === 'C', g, at, el); el.__ax = at.x; el.__ay = at.y; }
     // 3. each new reading turns its own leaver around, or waits for its node's leaver (the caption's on a phone: a changed
     //    text leaves first, then the new one decodes in), or waits for a leaver in its row, or binds in its free row.
     for (const l of pending) {
@@ -206,6 +219,7 @@ export function createLabels(root, instrument, shape) {
       let el = pool.find((e) => e.__state === 'out' && e.__node === l.node && e.__text === text);
       if (el) { turnaround(el); continue; }
       if (pool.some((e) => e.__state === 'out' && (phone || e.__node === l.node))) { stats.waits++; continue; }
+      if (phone && bcaps[0].__state !== 'idle') { stats.waits++; continue; }   // a bullet's caption holds the phone's one caption place
       anchorOf(cam, l.node, phone, g, at);
       const side = phone ? 'C' : at.x < g.ex ? 'L' : 'R';
       const row = phone ? at.y : freeRow(side, at.y, l.finding ? 32 : 18);
@@ -234,17 +248,138 @@ export function createLabels(root, instrument, shape) {
     pending.length = 0;
     // 4. write: the anchor now plus the fixed offset, live and leaving alike.
     let drawn = 0;
-    for (const el of pool) {
-      if (el.__state === 'idle') continue;
-      drawn++;
-      el.style.transform = `translate3d(${Math.round(el.__ax + el.__ox)}px, ${Math.round(el.__ay + el.__dy + (el.__side === 'C' ? 0 : -8))}px, 0)`;
-    }
+    for (const el of bcaps) if (el.__state !== 'idle') writeAt(el);
+    for (const el of pool) if (el.__state !== 'idle') { drawn++; writeAt(el); }
     if (findingNode >= 0 && dot.isConnected) { const p = nodePoint(cam, findingNode); dot.style.transform = `translate3d(${p.x}px, ${p.y}px, 0)`; }
     // The tier-0 line follows the ember; its side (above or below) follows the readouts only while it is arriving or
     // shown: once it leaves, the side is held, so it never jumps mid-exit.
     drawnLast = drawn;
     if (tier0.__state === 'in' || tier0.__state === 'shown') tier0.__above = drawnLast > 0;
     if (tier0.__state !== 'idle') tier0.style.transform = `translate3d(${Math.round(g.ex)}px, ${Math.round(tier0.__above ? g.ey - 34 : g.ey + 28)}px, 0)`;
+  }
+
+  // ---- The bullets' captions (MOBILE-SPEC 6) ----
+  // Phones and short landscape: one caption centred above the cage, two lines: the service's name in plain caps over a short warm
+  // hairline that draws out from the centre with the plate (the word's own underline, answered up at the cage), then the reading,
+  // which decodes once. Desktop: the reading alone beside the node the signature lands on. The same clock as every readout (the exit
+  // is the entrance reversed, the scramble only on the way out). A hand-off or a second touch re-decodes in place (redecode).
+  const REDO = { redecodeMs: 400, ruleMs: 300, nameOut: 0.22, nameIn: 0.38, plate: 0.6 };   // the re-decode's and the hairline's spans (ms); the re-decode's phases (fractions of it)
+  // The caption's box from the monospace metrics (no layout read on the touch frame): IBM Plex Mono advances .6 em; at 10.5 px the
+  // reading adds .07 em of tracking, the name .24 em; the plates pad 4 px a side (the name's left also its tracking); the name line's 4 px
+  // foot holds the hairline (two lines lay out 36 px tall: the reading sits 20 px below the name).
+  const CAP_LIFT = 20, capWidth = (name, n) => Math.max(name.length * 10.5 * 0.84 + 8 + 2.52, n * 10.5 * 0.67 + 8);
+  function writeAt(el) { el.style.transform = `translate3d(${Math.round(el.__ax + el.__ox)}px, ${Math.round(el.__ay + el.__dy + (el.__side === 'C' ? 0 : -8))}px, 0)`; }
+  function placeCap(el, fresh, cam = lastCam) {
+    if (!cam?.ready) return;
+    geom(cam);
+    const phone = el.__mode === 'C';
+    if (fresh) {
+      anchorOf(cam, el.__node, phone, g, at);
+      const flip = !phone && (at.x < g.ex ? at.x > 170 : at.x > cam.cssWidth - 160);
+      el.__side = phone ? 'C' : at.x < g.ex ? 'L' : 'R'; el.__dy = 0; el.__ox = phone ? 0 : flip ? -14 : 14; el.__flip = flip;
+      el.classList.toggle('is-centred', phone); el.classList.toggle('is-left', flip); el.classList.toggle('is-named', phone);
+      if (phone) { el.__lift = CAP_LIFT; el.__w = capWidth(el.__name, el.__shown.length); }
+    }
+    anchorOf(cam, el.__node, phone, g, at, el); el.__ax = at.x; el.__ay = at.y; writeAt(el);
+  }
+  const plainLine = (el) => ({ T: REDO.ruleMs / 1000, paint: (t) => el.style.setProperty('--rule', easeOut(Math.min(Math.max(t * 1000 / REDO.ruleMs, 0), 1)).toFixed(4)) });   // the readouts' clock runs in seconds
+  function build(el, name, reading) {
+    el.replaceChildren(); el.__decode = null;
+    const lines = [];
+    if (el.__mode === 'C') { const n = document.createElement('span'); n.className = 'bc-name'; n.textContent = name; el.append(n); lines.push(plainLine(el)); }
+    const r = document.createElement('span'); r.className = 'bc-reading'; r.textContent = reading; el.append(r);
+    lines.push(prepareClockedDecode(r, { ...LINE, delay: el.__mode === 'C' ? STAGGER : 0 }));
+    el.__lines = lines; el.__T = Math.max(...lines.map((d) => d.T)); el.__t = 0;
+    el.__name = name; el.__reading = reading; el.__shown = reading; el.__text = el.__mode === 'C' ? `${name}\n${reading}` : reading;
+  }
+  // The re-decode: the plate rises to full if it was not, line 1 crossfades to the new name, line 2 scrambles from its old text to the
+  // new one (left to right, the decode's own law), then becomes the new text's clocked decode at its end (so the exit reverses it).
+  function redecode(el, name, reading) {
+    if (el.__redo) finishRedecode(el, false);
+    el.__gen++; el.__clock?.stop(); el.__clock = null;
+    const nameEl = el.querySelector('.bc-name'), readEl = el.querySelector('.bc-reading');
+    const from = el.__shown ?? el.__reading, op0 = Number(el.__op) || 0, t0 = el.__t;
+    // the line is centred: the old and new texts are padded to one length about their centres, and a new text of the other parity takes a
+    // trailing no-break space, so no glyph shifts at the start or the end (mono: characters are width)
+    const to = (from.length - reading.length) % 2 ? `${reading}\u00a0` : reading;
+    const L = Math.max(from.length, to.length), pad = (t) => { const k = L - t.length, a = k >> 1; return ' '.repeat(a) + t + ' '.repeat(k - a); };
+    const A = pad(from), B = pad(to);
+    // the box takes the padded line's width now, before any glyph changes, and keeps it while it is shown: an edge-clamped caption
+    // (short landscape) re-anchors once, at the start, never at the end
+    if (el.__mode === 'C') el.__w = Math.max(el.__w || 0, capWidth(name, L));
+    el.__state = 'in'; el.__decodedAt = 0; el.__name = name; el.__reading = reading;
+    el.__text = el.__mode === 'C' ? `${name}\n${reading}` : reading;
+    if (el.__instant || reduced()) { el.__redo = { name, reading, to, nameEl, readEl }; finishRedecode(el, true); return; }
+    readEl.replaceChildren(); readEl.__decode = null;
+    const n = L, cells = [];
+    for (let i = 0; i < n; i++) { const c = document.createElement('span'); c.style.display = 'inline-block'; c.style.whiteSpace = 'pre'; c.textContent = A[i]; readEl.append(c); cells.push({ c, a: A[i], b: B[i], seed: (Math.random() * 997) | 0, shown: null }); }
+    const swapName = nameEl && nameEl.textContent !== name;
+    const paint = (p) => {
+      const op = String(op0 + (1 - op0) * Math.min(1, p / REDO.plate)); if (el.__op !== op) { el.__op = op; el.style.opacity = op; }
+      if (t0 * 1000 < REDO.ruleMs) el.style.setProperty('--rule', easeOut(Math.min(1, t0 * 1000 / REDO.ruleMs + p)).toFixed(4));
+      if (swapName) {
+        if (p >= REDO.nameOut && nameEl.textContent !== name) nameEl.textContent = name;
+        const o = p < REDO.nameOut ? 1 - p / REDO.nameOut : Math.min(1, (p - REDO.nameOut) / (REDO.nameIn - REDO.nameOut));
+        nameEl.style.opacity = o.toFixed(3);
+      }
+      const ps = 1 - (1 - p) * (1 - p);
+      cells.forEach((q, i) => {
+        const local = Math.min(Math.max(ps * 2 - i / n, 0), 1);
+        const ch = local >= 1 ? q.b : local <= 0 ? q.a : (q.a === ' ' && q.b === ' ') || q.a === q.b ? q.b : GLYPHS[(q.seed + Math.floor((1 - local) * 5.75)) % GLYPHS.length];
+        if (ch !== q.shown) { q.c.textContent = ch; q.shown = ch; }
+      });
+    };
+    paint(0);
+    el.__redo = { name, reading, to, nameEl, readEl, anim: animate(0, 1, { duration: REDO.redecodeMs / 1000, ease: 'linear', onUpdate: paint, onComplete: () => finishRedecode(el, true) }) };
+  }
+  function finishRedecode(el, shown) {
+    const r = el.__redo; if (!r) return;
+    el.__redo = null; r.anim?.stop();
+    if (r.nameEl) { r.nameEl.textContent = r.name; r.nameEl.style.removeProperty('opacity'); }
+    r.readEl.replaceChildren(); r.readEl.textContent = r.to; r.readEl.__decode = null; el.__shown = r.to;
+    el.__lines[el.__lines.length - 1] = prepareClockedDecode(r.readEl, { ...LINE, delay: el.__mode === 'C' ? STAGGER : 0 });
+    el.__T = Math.max(...el.__lines.map((d) => d.T)); el.__t = el.__T; paintLabel(el, el.__T);
+    if (el.__mode === 'C') el.__w = Math.max(el.__w || 0, capWidth(r.name, r.to.length));
+    if (shown) { el.__state = 'shown'; el.__decodedAt = performance.now(); }
+  }
+  // The static tier (no canvas, so no camera): a phone's caption still sits above the cage, its still picture's box (.mark-anchor, whose
+  // height is the cage's diameter on every tier), placed once; a desktop's reading has no node to sit beside, so none (MOBILE-SPEC 9).
+  function stillCam() {
+    const a = document.querySelector('.mark-anchor')?.getBoundingClientRect(), W = innerWidth, H = innerHeight;
+    if (!a?.height || !(W < 600 || shortLandscape.matches)) return null;
+    const x = a.left + a.width / 2, y = H - a.top - a.height / 2;
+    return { ready: true, scaleX: 1, scaleY: 1, height: H, cssWidth: W, shellPx: { x, y, r: a.height / 2 }, emberPx: [x, y] };
+  }
+  // owner: the bullet (its element). node: where a desktop reading sits. instant: a still page (no plate fade, no decode, no clock).
+  function bulletShow(owner, { name, reading, node, instant = false }) {
+    const cam = lastCam?.ready ? lastCam : stillCam(); if (!cam) return;   // no scene drawn yet and not the static tier's phone: no caption
+    const phone = isPhone(cam);
+    let el = phone ? bcaps[0] : bcaps.find((e) => e.__owner === owner && e.__state !== 'idle');
+    if (el && el.__state !== 'idle' && el.__mode === (phone ? 'C' : 'D')) {   // the same place is live: re-decode in place, the plate at full
+      el.__owner = owner; el.__instant = instant;
+      if (!phone && el.__state === 'out' && el.__reading === reading) { runClock(el, el.__T, 1); return; }   // back on the word mid-exit: the clock turns
+      if (el.__reading !== reading || el.__name !== name || el.__state === 'out') redecode(el, name, reading);
+      return;
+    }
+    if (el && el.__state !== 'idle') { el.__gen++; el.__clock?.stop(); release(el); }   // a mode change (rotation): the old one goes
+    if (!el) { el = bcaps.find((e) => e.__state === 'idle'); if (!el) { el = bcaps.reduce((a, b) => (b.__t < a.__t ? b : a)); snap(el); } }
+    if (phone) for (const e of pool) if (e.__side === 'C' && (e.__state === 'in' || e.__state === 'shown')) beginExit(e, RATE_HIDE);
+    el.__owner = owner; el.__instant = instant; el.__node = node; el.__mode = phone ? 'C' : 'D'; el.__decodedAt = 0; el.__w = undefined; el.__lift = 0;
+    build(el, name, reading);
+    placeCap(el, true, cam);
+    stats.binds++;
+    if (!reduced() && !instant) paintLabel(el, 0);
+    runClock(el, el.__T, 1);
+  }
+  function bulletOut(owner, rate = 1, instant = false) {
+    for (const el of bcaps) {
+      if (el.__owner !== owner || el.__state === 'idle') continue;
+      if (instant) { if (el.__redo) finishRedecode(el, false); el.__gen++; el.__clock?.stop(); release(el); }
+      else beginExit(el, rate);
+    }
+  }
+  function bulletInfo(owner) {   // the owner's caption while it is on screen ({ decodedAt: 0 until it has been read in full }), else undefined
+    return bcaps.find((e) => e.__owner === owner && e.__state !== 'idle');
   }
 
   // force: write every frame (while the ledger is open); otherwise 10 Hz. Writes only when the 3-digit text changes.
@@ -282,7 +417,7 @@ export function createLabels(root, instrument, shape) {
     else if (tier0.__state === 'out') turnaround(tier0);
     else if (tier0.__state === 'idle') start(tier0, [TIER0]);
   }
-  function hideAll() { tier0.__on = false; for (const el of [...pool, tier0]) beginExit(el, RATE_HIDE); }
+  function hideAll() { tier0.__on = false; for (const el of [...pool, tier0, ...bcaps]) beginExit(el, RATE_HIDE); }
   function decodeInstrument() {
     if (!instrument) return;
     for (const el of instrument.querySelectorAll('.instrument-key, .instrument-label')) decodeText(el, el.dataset.text, { duration: 0.75, alphaDuration: 0.4, fraction: 0.6 });
@@ -297,14 +432,15 @@ export function createLabels(root, instrument, shape) {
   const rectsOut = [];
   function rects() {
     rectsOut.length = 0;
-    for (const el of [...pool, tier0]) {
+    for (const el of [...pool, tier0, ...bcaps]) {
       if (el.__state === 'idle' || !el.__text) continue;
-      const lines = String(el.__text).split('\n'), w = el.__w || Math.max(...lines.map((l) => l.length)) * 7.04 + 8, h = lines.length * 15.75;
+      const lines = String(el.__text).split('\n'), w = el.__w || Math.max(...lines.map((l) => l.length)) * 7.04 + 8, h = el.__bullet && el.__mode === 'C' ? 36 : lines.length * 15.75;   // the named caption: 20 + 16 px
       const centred = el === tier0 || el.__side === 'C', x = el === tier0 ? g.ex : Math.round(el.__ax + el.__ox), y = el === tier0 ? (tier0.__above ? g.ey - 34 : g.ey + 28) : Math.round(el.__ay + el.__dy + (el.__side === 'C' ? 0 : -8));
       const x0 = centred ? x - w / 2 : el.__flip ? x - w : x - 4;
       rectsOut.push([x0, y, x0 + w, y + h]);
     }
     return rectsOut;
   }
-  return { position, rects, setIntegrity, rollIntegrity, cancelRoll, setState, setFindings, showTier0, hideAll, decodeInstrument, countIn, blinkIntegrity, stats };
+  return { position, rects, setIntegrity, rollIntegrity, cancelRoll, setState, setFindings, showTier0, hideAll, decodeInstrument, countIn, blinkIntegrity, stats,
+    bulletShow, bulletOut, bulletInfo };
 }

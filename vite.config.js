@@ -35,8 +35,26 @@ function securityHeaders() {
   };
 }
 
-// GLSL sources (*.glsl?raw) ship without their comments: those are for the reader of the source, not the GPU (about 3 kB of the
-// bundle's gzip). Line structure is kept, so a compile error's line number still points at the source line.
+// GLSL ships tight: no comments, no indentation, no spaces the grammar does not need, and float literals without their redundant
+// zeros (1.0 -> 1., 0.5 -> .5). Line structure is kept, so a compile error's line number still points at the source line;
+// preprocessor lines are kept as written. open: [head, tail], whether the text continues into a template literal's ${} on that side
+// (its edge whitespace is kept there).
+const isWord = (c) => /[\w.]/.test(c), isOp = (c) => /[-+*/<>=!&|^%]/.test(c);
+function tightGLSL(src, open = [false, false]) {
+  const lines = src.replace(/\/\/[^\n]*/g, '').split('\n');
+  return lines.map((line, i) => {
+    if (/^\s*#/.test(line)) return line.trim();
+    const head = i === 0 && open[0], tail = i === lines.length - 1 && open[1];
+    const t = line.replace(/[ \t]+/g, ' ').replace(/(?<![\w.])0\.(\d)/g, '.$1').replace(/(\d)\.0(?![\w.])/g, '$1.');
+    let out = '';
+    for (let k = 0; k < t.length; k++) {
+      if (t[k] !== ' ') { out += t[k]; continue; }
+      const a = k ? t[k - 1] : null, b = k + 1 < t.length ? t[k + 1] : null;
+      if ((a === null && head) || (b === null && tail) || (a && b && ((isWord(a) && isWord(b)) || (isOp(a) && isOp(b))))) out += ' ';
+    }
+    return out;
+  }).join('\n');
+}
 function glslWithoutComments() {
   return {
     name: 'glsl-without-comments',
@@ -45,14 +63,38 @@ function glslWithoutComments() {
       if (!/\.glsl\?raw$/.test(id)) return null;
       const m = /^export default ("(?:[^"\\]|\\.)*");?\s*$/s.exec(code);
       if (!m) return null;
-      const src = JSON.parse(m[1]).replace(/\/\/[^\n]*/g, '').replace(/[ \t]+$/gm, '');
-      return { code: `export default ${JSON.stringify(src)};`, map: null };
+      return { code: `export default ${JSON.stringify(tightGLSL(JSON.parse(m[1])))};`, map: null };
+    },
+  };
+}
+
+// The GLSL kept in the scene's JS template literals ships tight too (tightGLSL): only the static parts (quasis) of every template literal
+// holding a shader, found through the parser, so `${}` expressions and nested literals are never touched.
+function glslLiteralsWithoutComments() {
+  return {
+    name: 'glsl-literals-without-comments',
+    apply: 'build',
+    transform(code, id) {
+      if (!/[\\/]src[\\/]scene[\\/][^\\/]+\.js$/.test(id) || !code.includes('void main')) return null;
+      const cuts = [];
+      (function walk(n) {
+        if (!n || typeof n !== 'object') return;
+        if (Array.isArray(n)) { n.forEach(walk); return; }
+        if (n.type === 'TemplateLiteral' && n.quasis.some((q) => /void main|uniform |vec[234]\(/.test(q.value.raw))) {
+          n.quasis.forEach((q, i) => { if (code.slice(q.start, q.end) === q.value.raw) cuts.push(Object.assign(q, { open: [i > 0, i < n.quasis.length - 1] })); });
+        }
+        for (const k in n) if (k !== 'type' && n[k] && typeof n[k] === 'object') walk(n[k]);
+      })(this.parse(code));
+      if (!cuts.length) return null;
+      let out = code;
+      for (const q of cuts.sort((a, b) => b.start - a.start)) out = out.slice(0, q.start) + tightGLSL(q.value.raw, q.open) + out.slice(q.end);
+      return { code: out, map: null };
     },
   };
 }
 
 export default defineConfig({
   base: './',
-  build: { target: 'es2022' },
-  plugins: [securityHeaders(), glslWithoutComments()],
+  build: { target: 'es2022', modulePreload: { polyfill: false } },   // one chunk and no modulepreload links: the polyfill had nothing to do (-260 B gzip)
+  plugins: [securityHeaders(), glslWithoutComments(), glslLiteralsWithoutComments()],
 });

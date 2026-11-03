@@ -98,10 +98,13 @@ export const FLOW = {
 // x exp(-smoke * L), L = the view ray's path (R) inside the unit sphere in front of the grain; dist: camera distance (R), the FOV widens
 // so the silhouette is identical (0 = round one's telephoto, 13.4 R desk / 18.9 R phone); tint: far tint at equal luminance x
 // smoothstep(.35, 1, d), + toward the ember tone, - toward COLORS.mid; rim: limb brightening (off); c2d: Canvas2D's smoke = c2d x smoke.
-export const FORM = { far: 0.20, curve: 2.0, smoke: 0.60, dist: 8.0, tint: 0.20, rim: 0, c2d: 2.0 };
+// sig: the share of the glass's optical density the signatures' own light takes (the bullets' added grain light, node sprites and
+// Toolpath's spark: F^sig of the far fade x smoke; RC polish ruling 2026-10-18): an effect the visitor asked for cuts through the glass
+// more than the passive dust, while a back-half signature still reads behind its front twin (x.49 at the back centre, the dust x.24).
+export const FORM = { far: 0.20, curve: 2.0, smoke: 0.60, dist: 8.0, tint: 0.20, rim: 0, c2d: 2.0, sig: 0.5 };
 // Test builds only (tree-shaken from production with DBG): window.__form (the live FORM object, read every frame) and
 // ?form=<tokens>: off = round one's cues (FORM's cues 0, the telephoto camera, FLOW.depth .18); front / back = that layer alone,
-// mirror = the depth-mirrored cage (the Necker alternative; split captures); far<N> / curve<N> / smoke<N> / tint<N> / rim<N> / c2d<N> /
+// mirror = the depth-mirrored cage (the Necker alternative; split captures); far<N> / curve<N> / smoke<N> / tint<N> / rim<N> / c2d<N> / sig<N> /
 // dp<N> = that value in % (tint-20 = cool), d<N> = FORM.dist in R (d0 = telephoto); spin<N> as ?spin=<N>: the camera orbits at N deg/s
 // (camera.js, the flip test). mode 0 all / 1 front / 2 back / 3 mirror (particles.js, canvas2d.js).
 if (DBG && typeof window !== 'undefined') {
@@ -109,7 +112,7 @@ if (DBG && typeof window !== 'undefined') {
   window.__form = FORM;
   const q = new URLSearchParams(location.search), sp = Number(q.get('spin'));
   if (Number.isFinite(sp)) FORM.spin = sp;
-  const P = { far: 'far', curve: 'curve', smoke: 'smoke', tint: 'tint', rim: 'rim', c2d: 'c2d' };
+  const P = { far: 'far', curve: 'curve', smoke: 'smoke', tint: 'tint', rim: 'rim', c2d: 'c2d', sig: 'sig' };
   for (const t of (q.get('form') || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean)) {
     if (t === 'off') { Object.assign(FORM, { far: 0, smoke: 0, dist: 0, tint: 0, rim: 0 }); FLOW.depth = 0.18; }
     else if (t === 'front') FORM.mode = 1; else if (t === 'back') FORM.mode = 2; else if (t === 'mirror') FORM.mode = 3;
