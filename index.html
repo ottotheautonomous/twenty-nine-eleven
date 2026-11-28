@@ -63,6 +63,20 @@
   <button class="motion-toggle" type="button" aria-label="Pause motion" aria-pressed="false" title="Pause motion" hidden>
     <svg viewBox="0 0 20 20" aria-hidden="true"><path id="motion-icon" d="M7 5v10M13 5v10" /></svg>
   </button>
+  <details id="resource-index" class="resource-index">
+    <summary class="resource-toggle" aria-label="Resources" title="Resources">
+      <svg class="resource-icon" viewBox="0 0 24 24" aria-hidden="true">
+        <path class="rule-top" d="M4 7h16" /><path class="rule-mid" d="M4 12h12" /><path class="rule-bottom" d="M4 17h16" />
+      </svg>
+    </summary>
+    <nav class="resource-panel" aria-labelledby="resource-label">
+      <h2 id="resource-label">Resources</h2>
+      <a class="resource-entry" href="%FIELD_MANUAL_URL%">
+        <span>Security field manual</span>
+        <small>iPhone, Mac &amp; online safety</small>
+      </a>
+    </nav>
+  </details>
   <p class="instrument" aria-hidden="true"><span class="instrument-key">PERIMETER //</span><span class="instrument-integrity"><span class="instrument-label">INTEGRITY</span> <span class="instrument-value">0.998</span></span><span class="instrument-state">STANDBY</span><span class="instrument-findings"></span></p>
   <div class="veil" aria-hidden="true"></div>
   <dialog id="contact-dialog" class="contact-dialog" aria-labelledby="contact-title">

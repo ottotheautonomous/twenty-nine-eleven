@@ -43,6 +43,8 @@ const verseSurface = $('#verse-dialog .dialog-surface');
 const verseText = $('.verse-text');
 const veil = $('.veil');
 const motionToggle = $('.motion-toggle');
+const resourceIndex = $('#resource-index');
+const resourceToggle = $('.resource-toggle');
 const form = $('#contact-form');
 const fieldset = $('#contact-fields');
 const sendButton = $('.send-button');
@@ -90,7 +92,7 @@ document.addEventListener('pointermove', event => { lastPointerType = event.poin
 // The rails: two silver hairlines framing the rows, in the wordmark's metal (src/rails.js; a tagline plate joins in test builds).
 const rails = createRails({ rows: [...document.querySelectorAll('.services')], words, workType: $('.work-type'), params, ease, spring: { stiffness: 95, damping: 23 } });
 // Lift the CSS entrance gate without a flash: targets start transparent inline.
-const entering = [canvas, instrument, ...words, ...document.querySelectorAll('[data-enter], .services li'), motionToggle];
+const entering = [canvas, instrument, ...words, ...document.querySelectorAll('[data-enter], .services li'), motionToggle, resourceToggle];
 if (!still()) { entering.forEach(element => { element.style.opacity = '0'; }); rails.hide(); }
 root.classList.add('entered');
 
@@ -224,6 +226,7 @@ function updateAmbient() {
   sentinel.setActive(looping);
   livingPolicy();
   tilt.enable(!still() && !document.hidden && sentinel.type !== 'static');   // off: pause, reduced motion, ?still, hidden tab
+  resourceIndex.classList.toggle('is-still', still());
   motionToggle.hidden = reducedMotion.matches || sentinel.type === 'static';
   motionToggle.setAttribute('aria-pressed', String(paused));
   $('#motion-icon').setAttribute('d', paused ? 'm7 5 7 5-7 5Z' : 'M7 5v10M13 5v10');
@@ -294,6 +297,7 @@ if (still()) {
     animate('.contact-trigger-shell', { opacity: [0, 1], y: [6, 0] }, { duration: .6, ease, delay: 1.95 }),
     animate('.verse', { opacity: [0, 1] }, { duration: .8, delay: 2.1 }),
     animate(motionToggle, { opacity: [0, .6] }, { duration: .6, delay: 2.3 }),
+    animate(resourceToggle, { opacity: [0, 1] }, { duration: .6, delay: 2.3 }),
     animate(instrument, { opacity: [0, 1] }, { duration: .3, delay: 2.3 }),
     ...rails.enter(),
   );
@@ -478,6 +482,20 @@ form.addEventListener('input', () => {
   focusIntent = .7 + clamp(form.elements.message.value.length / 240) * .3;
   refreshIntent();
 });
+// A native disclosure leaves the stage available and the link usable without JavaScript.
+document.addEventListener('pointerdown', event => {
+  if (resourceIndex.open && !resourceIndex.contains(event.target)) resourceIndex.open = false;
+}, { capture: true, passive: true });
+resourceIndex.addEventListener('focusout', event => {
+  if (event.relatedTarget && !resourceIndex.contains(event.relatedTarget)) resourceIndex.open = false;
+});
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || !resourceIndex.open) return;
+  resourceIndex.open = false;
+  resourceToggle.focus({ preventScroll: true });
+  event.preventDefault();
+});
+
 motionToggle.addEventListener('click', () => {
   paused = !paused;
   if (paused) {
@@ -806,6 +824,7 @@ function openDialog(d, origin = d.origin) {
   if (current && current !== d) return;
   const wasClosed = !d.dialog.open; const serial = ++modalSerial;
   stopModalAnimations();
+  resourceIndex.open = false;
   if (wasClosed) { returnFocus = origin; d.dialog.showModal(); d.openedAt = performance.now(); }
   current = d;
   modalState = 'opening'; idle.jump(0); clearTimeout(idleTimer); stopSentry(); bullets.cancel('modal'); labels.hideAll(); touch.cancel('modal');

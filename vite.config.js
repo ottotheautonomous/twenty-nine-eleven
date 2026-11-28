@@ -95,6 +95,7 @@ function glslLiteralsWithoutComments() {
 
 export default defineConfig({
   base: './',
+  define: { 'import.meta.env.FIELD_MANUAL_URL': JSON.stringify(new URL(process.env.FIELD_MANUAL_URL || 'https://ottotheautonomous.github.io/apple-security-guides/').href) },
   build: { target: 'es2022', modulePreload: { polyfill: false } },   // one chunk and no modulepreload links: the polyfill had nothing to do (-260 B gzip)
   plugins: [securityHeaders(), glslWithoutComments(), glslLiteralsWithoutComments()],
 });

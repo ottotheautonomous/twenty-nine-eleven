@@ -28,7 +28,7 @@ button:focus-visible { outline: 1px solid var(--dawn); outline-offset: 4px; }
 
 /* Entrance gate: hidden only while JS is present and the sequence has not
    started. If the script never runs, a CSS fallback reveals everything. */
-.js:not(.entered) :is([data-enter], .name-word, .services li, .world, .motion-toggle, .instrument) { opacity: 0; animation: tne-reveal .6s 2.5s forwards; }
+.js:not(.entered) :is([data-enter], .name-word, .services li, .world, .motion-toggle, .resource-toggle, .instrument) { opacity: 0; animation: tne-reveal .6s 2.5s forwards; }
 @keyframes tne-reveal { to { opacity: 1; } }
 
 .scene { position: relative; z-index: 1; touch-action: pinch-zoom; min-height: 100svh; display: grid; place-items: center; padding: max(28px, env(safe-area-inset-top)) 24px max(28px, env(safe-area-inset-bottom)); }
@@ -196,6 +196,93 @@ html[data-living~='breath'] .service-light { filter: brightness(var(--breath, 1)
 
 @media (max-width: 600px), (max-height: 600px) { .instrument { display: none; } }
 
+
+/* The resource index shares the motion control's optical centre and mirrors its landscape position. */
+.resource-index {
+  --edge: max(16px, env(safe-area-inset-right));
+  --pause-slot: 0px;
+  --index-ease: cubic-bezier(.22, 1, .36, 1);
+  --index-fade: 190ms;
+  --index-draw: 340ms;
+  position: fixed;
+  z-index: 3;
+  right: calc(var(--edge) + var(--pause-slot) - 4px);
+  bottom: calc(max(16px, env(safe-area-inset-bottom)) - 4px);
+}
+.motion-toggle:not([hidden]) + .resource-index { --pause-slot: 44px; }
+.resource-toggle {
+  display: grid; place-items: center; width: 44px; height: 44px; padding: 0; list-style: none;
+  color: var(--muted); cursor: pointer; border-radius: 50%; touch-action: manipulation;
+  transition: color var(--index-fade) ease;
+}
+.resource-toggle::-webkit-details-marker { display: none; }
+.resource-icon { display: block; width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.15; stroke-linecap: round; }
+.resource-icon path { transform-box: fill-box; transform-origin: center; transition: transform var(--index-draw) var(--index-ease), opacity var(--index-fade); }
+.resource-icon .rule-mid { transform-origin: left; }
+.resource-index[open] .resource-toggle, .resource-toggle:focus-visible { color: var(--dawn); }
+.resource-index[open] .rule-top { transform: translateY(5px) rotate(45deg); }
+.resource-index[open] .rule-mid { opacity: 0; transform: scaleX(.2); }
+.resource-index[open] .rule-bottom { transform: translateY(-5px) rotate(-45deg); }
+.resource-toggle:focus-visible, .resource-entry:focus-visible { outline: 1px solid var(--dawn); outline-offset: -3px; }
+.resource-index::details-content { transition: content-visibility var(--index-fade) allow-discrete; }
+.resource-panel {
+  position: absolute; right: calc(4px - var(--pause-slot)); bottom: calc(100% + 6px);
+  width: min(246px, calc(100vw - 2 * var(--edge))); padding: 17px 18px 11px;
+  color: var(--silver); background: #0d1418f7; border: 1px solid #b7c1c42c; border-radius: 7px;
+  box-shadow: 0 8px 26px #0004; opacity: 0; transform: translateY(5px);
+  transition: opacity var(--index-fade) ease, transform var(--index-draw) var(--index-ease);
+}
+.resource-panel::before {
+  content: ''; position: absolute; inset: -1px 18% auto; height: 1px;
+  background: linear-gradient(90deg, transparent, #ffdfa863, transparent); pointer-events: none;
+}
+@supports (backdrop-filter: blur(14px)) or (-webkit-backdrop-filter: blur(14px)) {
+  .resource-panel { background: linear-gradient(145deg, #172026cf, #0a1014d4); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+}
+.resource-index[open] .resource-panel { opacity: 1; transform: none; }
+.resource-index:not([open]) .resource-panel { pointer-events: none; }
+@starting-style { .resource-index[open] .resource-panel { opacity: 0; transform: translateY(5px); } }
+.resource-panel h2 {
+  display: flex; align-items: center; gap: 10px; margin: 0 0 4px;
+  font: 400 10.5px/1.2 'IBM Plex Mono', monospace; letter-spacing: .11em; text-transform: uppercase; color: var(--muted);
+}
+.resource-panel h2::after { content: ''; flex: 1; height: 1px; background: linear-gradient(90deg, #a5b4bf38, transparent); }
+.resource-entry {
+  position: relative; display: grid; row-gap: 3px; padding: 10px 4px 10px 0; text-decoration: none;
+  font: 400 16px/1.35 'Space Grotesk', sans-serif; letter-spacing: -.018em; color: var(--silver);
+  transition: color var(--index-fade) ease;
+}
+.resource-entry small { color: var(--text-2); font-size: 12px; letter-spacing: .005em; }
+.resource-entry::after {
+  content: ''; height: 1px; width: 25px; position: absolute; bottom: 3px; left: 0;
+  background: linear-gradient(90deg, var(--dawn), transparent); transform: scaleX(0); transform-origin: left;
+  transition: transform var(--index-draw) var(--index-ease);
+}
+.resource-entry:focus-visible { color: var(--dawn); outline-offset: 4px; }
+.resource-entry:focus-visible::after { transform: scaleX(1); }
+@media (hover: hover) {
+  .resource-toggle:hover, .resource-entry:hover { color: var(--dawn); }
+  .resource-index:not([open]) .resource-toggle:hover .rule-mid { transform: scaleX(1.3333); }
+  .resource-entry:hover::after { transform: scaleX(1); }
+}
+html:not(.js) .resource-index, .resource-index.is-still { --index-fade: 0s; --index-draw: 0s; }
+@media (prefers-reduced-motion: reduce) { .resource-index { --index-fade: 0s; --index-draw: 0s; } }
+
+/* A tall phone has room for the open index beside the controls, below the verse. */
+@media (orientation: portrait) and (max-width: 600px) and (min-height: 701px) {
+  .resource-panel {
+    right: calc(100% + 5px); bottom: 0;
+    width: min(224px, calc(100vw - 2 * var(--edge) - var(--pause-slot) - 45px));
+    padding: 12px 15px 6px;
+  }
+  .resource-entry { padding-block: 7px; }
+}
+/* On short phones the verse reaches the footer. Stack the two targets against the outer edge. */
+@media (orientation: portrait) and (max-width: 600px) and (max-height: 700px) {
+  .resource-index { right: calc(var(--edge) - 4px); bottom: calc(max(16px, env(safe-area-inset-bottom)) + var(--pause-slot) - 4px); }
+  .resource-panel { right: 4px; }
+}
+
 /* Contact modal */
 .veil { position: fixed; inset: 0; z-index: 2; background: #020607; opacity: 0; pointer-events: none; }
 .contact-dialog { width: min(480px, calc(100vw - 32px)); max-width: none; max-height: min(740px, calc(100svh - 32px)); border: 0; padding: 0; background: transparent; color: var(--silver); overflow: visible; }
@@ -359,6 +446,8 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
   .contact-trigger-shell { margin-top: clamp(10px, 3.6svh, 20px); }
   .contact-trigger { height: clamp(36px, 10svh, 44px); }
   .verse { margin-top: clamp(8px, 2.6svh, 16px); font-size: 11px; }
+  .resource-index { --edge: max(16px, env(safe-area-inset-left)); right: auto; left: calc(var(--edge) + var(--pause-slot) - 4px); }
+  .resource-panel { right: auto; left: calc(4px - var(--pause-slot)); }
   .motion-toggle { right: auto; left: max(16px, env(safe-area-inset-left)); }   /* under the cage; the copy column keeps its corner */
   /* the panels: shallower frames, so more of the form and the verse are in view before they scroll */
   .dialog-content { padding: 22px 28px 20px; }

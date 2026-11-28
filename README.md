@@ -27,6 +27,12 @@ npm run build
 
 `check` exercises the contact backend with a stubbed database; `contact:check` packages the Worker without publishing. Neither stores anything. `build` produces the static site in `dist/`. The database migration has its own offline proof: `bash supabase/verify/offline-pg16.sh` (local PostgreSQL 16, no network).
 
+The three-line **Resources** control beside the motion switch opens the field manual. The public destination is the Apple Security Guides site. To test the redesigned guide locally, start its preview on port 4173, then run this from the Twenty Nine Eleven checkout:
+
+```sh
+FIELD_MANUAL_URL=http://localhost:4173/ VITE_CONTACT_ENDPOINT=http://localhost:4191/api/contact npm run dev -- --port 4191 --strictPort
+```
+
 ## Hosting
 
 - The GitHub Pages workflow builds and publishes `dist/` on pushes to `main`.
